@@ -99,14 +99,17 @@ class MemorySystem:
 
         world: {"mcp_url": ..., "tools_url": ...} - Slack, Calendar, Email, Docs, Tasks,
                 Reminders, Contacts (the tools only work during this call).
-        Build your own agent loop. You are scored on what the world looks like afterwards,
-        so look before you write, and don't act on anything cancelled, deleted or forgotten.
-        Nobody answers follow-up questions. Budget: 12 model calls, 60,000 input tokens.
+        ADK owns the bounded tool loop. Memory comes from direct in-process recall, and
+        world-tool wrappers enforce tool scope and read-before-write. Budget: 12 model
+        calls, 8,000 estimated input tokens per call, 60,000 total, and 90 seconds.
 
         Return {"reply": str, "trace": [...]}.
         """
-        print("Action requested; no memory is available", flush=True)
-        return {
-            "reply": "No memory Found",
-            "trace": ["World-tool actions are not implemented yet"],
-        }
+        import asyncio
+        from act import run_action
+
+        try:
+            return asyncio.run(run_action(request, world, self.store, self.recall_mode))
+        except Exception as exc:
+            return {"reply": f"Action stopped safely ({type(exc).__name__}).",
+                    "trace": ["Action setup error", type(exc).__name__]}

@@ -1,3 +1,5 @@
 # The starter uses only the standard library. Add what you need, e.g.:
 # sentence-transformers
 # numpy
+google-adk==2.15.1
+litellm==1.111.0
