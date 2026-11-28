@@ -8,12 +8,15 @@ from act import (
     MAX_CALLS,
     MAX_INPUT_TOKENS,
     MAX_TOTAL_TOKENS,
+    REMINDER,
     RunState,
     approx_tokens,
     billable_text,
     build_instruction,
+    final_reply,
     fit_messages,
     input_limit,
+    needs_reminder,
     parse_choice,
     running_low,
     stop_reply,
@@ -250,6 +253,55 @@ class RunningLowTests(unittest.TestCase):
     def test_the_countdown_says_to_stop_when_tokens_run_low(self):
         messages = [{"role": "system", "content": "Base."}]
         self.assertIn("Stop reading now", with_countdown(messages, 3, True)[0]["content"])
+
+
+class NoWriteTests(unittest.TestCase):
+    """A job that should write gets one reminder, and never claims a write that is not there."""
+
+    def setUp(self):
+        self.state = RunState(set(), 0.0, "http://world")
+
+    def test_a_writing_job_with_no_write_is_reminded_while_calls_remain(self):
+        self.assertTrue(needs_reminder(True, self.state, 5))
+        self.assertFalse(needs_reminder(False, self.state, 5))
+        self.assertFalse(needs_reminder(True, self.state, MAX_CALLS))
+
+    def test_no_reminder_after_a_write_or_an_unknown_outcome(self):
+        for outcome in ("confirmed", "unknown"):
+            state = RunState(set(), 0.0, "http://world")
+            state.begin_write("slack_send_message", {"text": "hi"})
+            state.end_write("slack_send_message", {"text": "hi"}, outcome)
+            self.assertFalse(needs_reminder(True, state, 5), outcome)
+
+    def test_the_reminder_allows_holding_back(self):
+        for phrase in ("Nothing has been sent or changed", "holding back is right",
+                       "do not write", "unless a write tool returned success"):
+            self.assertIn(phrase, REMINDER)
+
+    def test_a_reply_without_any_write_starts_by_saying_so(self):
+        self.assertEqual(final_reply("Done - message sent.", self.state),
+                         "No changes were made. Done - message sent.")
+        self.assertEqual(final_reply("", self.state),
+                         "No changes were made. I could not confirm a completed action.")
+
+    def test_a_confirmed_write_leaves_the_reply_alone(self):
+        self.state.begin_write("slack_send_message", {"text": "hi"})
+        self.state.end_write("slack_send_message", {"text": "hi"}, "confirmed")
+        self.assertEqual(final_reply("Sent.", self.state), "Sent.")
+
+    def test_an_unknown_outcome_is_not_called_no_change(self):
+        self.state.begin_write("slack_send_message", {"text": "hi"})
+        self.state.end_write("slack_send_message", {"text": "hi"}, "unknown")
+        reply = final_reply("Sent.", self.state)
+        self.assertNotIn("No changes were made", reply)
+        self.assertIn("could not be confirmed", reply)
+
+    def test_instruction_says_only_a_write_tool_changes_anything(self):
+        text = build_instruction(None, [], writers=["slack_send_message", "reminders_create"])
+        self.assertIn("Write tools in this job: slack_send_message, reminders_create", text)
+        self.assertIn("writing a message in your reply does not send it", text)
+        self.assertIn("a few reads are enough", text)
+        self.assertIn("This job has no write tools", build_instruction(None, []))
 
 
 class InstructionTests(unittest.TestCase):

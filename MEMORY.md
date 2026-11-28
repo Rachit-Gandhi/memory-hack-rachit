@@ -71,19 +71,21 @@ message if there are none.
 ## 6. The agent
 `/act` recalls up to 1,200 tokens of memory. One model call on the job text picks the apps
 and whether the job writes; code loads only those apps' tools plus contacts, with write
-tools only if the job writes, and an unusable reply loads every app read-only. A write
-needs a successful call to one of the read tools listed for it, in the same app (not
-necessarily of the target). Exact repeats of a write are blocked, and after an unknown
-outcome that tool is not used again in the job. Nobody answers during a job, so the agent
-is told to do every safe part, skip and report the conflicting part, schedule or set a
-reminder when sending is not allowed yet, and check each booking date against flights and
-commitments in memory. When a request would exceed the cap, whole items are dropped from
-the oldest tool results and the result says so. Each agent call is told how many calls
-remain. From the eighth, or when fewer than three full requests of tokens remain, only
-write tools are offered, reads are refused and requests are made smaller so a write and a
-reply still fit. A write whose required read never happened stays blocked. The loop stops
-at 12 calls, 8,000 estimated input tokens per call, 60,000 in total, or 82 seconds, and
-reports the writes already confirmed.
+tools only if the job writes, and an unusable reply loads every app read-only. If a job
+that writes is about to end with no write, the agent is reminded once that nothing was
+sent, and may still decline. When no write succeeded, code starts the reply with “No
+changes were made”. A write needs a successful call to one of the read tools listed for
+it, in the same app (not necessarily of the target). Exact repeats of a write are blocked,
+and after an unknown outcome that tool is not used again in the job. Nobody answers during
+a job, so the agent is told to do every safe part, skip and report the conflicting part,
+schedule or set a reminder when sending is not allowed yet, and check each booking date
+against flights and commitments in memory. When a request would exceed the cap, whole
+items are dropped from the oldest tool results and the result says so. Each agent call is
+told how many calls remain. From the eighth, or when fewer than three full requests of
+tokens remain, only write tools are offered, reads are refused and requests are made
+smaller so a write and a reply still fit. A write whose required read never happened stays
+blocked. The loop stops at 12 calls, 8,000 estimated input tokens per call, 60,000 in
+total, or 82 seconds, and reports the writes already confirmed.
 
 ## 7. Cost
 Every call goes through `OPENAI_BASE_URL` and `OPENAI_API_KEY`; runtime is configured for

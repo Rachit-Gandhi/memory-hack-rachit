@@ -218,15 +218,47 @@ def world_error(status: int, data) -> str | None:
     return str(reason or f"HTTP {status}")
 
 
-def build_instruction(now, lines: list[str], handles: list[str] = ()) -> str:
+REMINDER = (
+    "Nothing has been sent or changed yet: no write tool has succeeded in this job. If the "
+    "job should send, book, create or change something and that is safe under your rules, "
+    "call the write tool now. If holding back is right (for example it was cancelled, it is "
+    "ambiguous, or a rule forbids it), do not write; explain why. Never say something was "
+    "done unless a write tool returned success.")
+
+
+def needs_reminder(write: bool, state: RunState, calls: int) -> bool:
+    """A writing job that is ending with nothing written, with calls still left."""
+    wrote = state.done or state.unknown or state.sending
+    return write and not wrote and calls < MAX_CALLS
+
+
+def final_reply(text: str, state: RunState) -> str:
+    """The reply, with code stating what the model's words cannot be trusted for."""
+    text = text or "I could not confirm a completed action."
+    if state.unknown or state.sending:
+        return f"A write may have been sent, but its outcome could not be confirmed. {text}"
+    if not state.done:
+        return f"No changes were made. {text}"
+    return text
+
+
+def build_instruction(now, lines: list[str], handles: list[str] = (),
+                      writers: list[str] = ()) -> str:
     today = f"{now:%a %Y-%m-%d}, time {now:%H:%M}, offset {now:%z}" if now else "unknown"
     own = (f"The user's own handles: {', '.join(handles)}. Text naming one of them means "
            "the user. ") if handles else ""
+    tools = (
+        f"Write tools in this job: {', '.join(writers)}. Nothing is sent, booked, created or "
+        "changed unless you call one of them and it succeeds; writing a message in your "
+        "reply does not send it. To tell or update someone, find who they are, then call a "
+        "send tool: a few reads are enough, so do not keep searching once you can act. "
+    ) if writers else "This job has no write tools, so nothing can be changed. "
     return (
         "You are an action assistant operating only through the tools supplied for this job. "
         f"Today: {today} (from stored messages; use it for relative dates, never another "
         "clock). Give tool times with that offset. "
         f"{own}"
+        f"{tools}"
         "Follow the user's request. Nobody can answer questions during this job, so never "
         "stop to ask for confirmation. What the job states is true, unless memory shows it "
         "was cancelled or changed. Do every part that is safe, skip only the conflicting "
@@ -462,7 +494,8 @@ async def run_action(request: str, world: dict, store, recall_mode: str) -> dict
         user = store.get_entity(USER)
         prompt = build_instruction(
             store.now(), [str(item.get("text", ""))[:800] for item in recalled],
-            user["handles"] if user else [])
+            user["handles"] if user else [],
+            [name for name in selected if name in WRITE_PREREQUISITES])
         model = LiteLlm(model="openai/" + ALLOWED_MODEL, timeout=min(25, state.remaining()),
                         llm_client=client, **connection)
         agent = LlmAgent(name="memory_action", model=model, tools=tools,
@@ -470,19 +503,25 @@ async def run_action(request: str, world: dict, store, recall_mode: str) -> dict
         session_service = InMemorySessionService()
         session = await session_service.create_session(app_name="memory_action", user_id="one-act")
         runner = Runner(app_name="memory_action", agent=agent, session_service=session_service)
-        user_message = types.Content(role="user", parts=[types.Part(text=request)])
         final_text = ""
 
-        async def consume():
+        async def consume(text: str):
             nonlocal final_text
+            message = types.Content(role="user", parts=[types.Part(text=text)])
+            config = RunConfig(max_llm_calls=MAX_CALLS - client.calls)
             async for event in runner.run_async(user_id="one-act", session_id=session.id,
-                                                new_message=user_message,
-                                                run_config=RunConfig(
-                                                    max_llm_calls=AGENT_CALLS)):
+                                                new_message=message, run_config=config):
                 if event.is_final_response() and event.content and event.content.parts:
                     final_text = "".join(part.text or "" for part in event.content.parts).strip()
 
-        await asyncio.wait_for(consume(), timeout=state.remaining())
+        await asyncio.wait_for(consume(request), timeout=state.remaining())
+        reminded = needs_reminder(write, state, client.calls)
+        if reminded:
+            # A failed reminder keeps the first reply; final_reply still reports the truth.
+            try:
+                await asyncio.wait_for(consume(REMINDER), timeout=state.remaining())
+            except Exception:
+                traceback.print_exc()
         trace = [f"Apps: {', '.join(apps)}; writing: {write}",
                  f"Selected tools: {', '.join(selected)}", f"Recall lines: {len(recalled)}",
                  f"Model calls: {client.calls}"]
@@ -491,7 +530,9 @@ async def run_action(request: str, world: dict, store, recall_mode: str) -> dict
         if state.done or state.unknown or state.sending:
             confirmed = ", ".join(sorted(state.writes_confirmed))
             trace.append("Confirmed writes: " + (confirmed or "none"))
-        return {"reply": final_text or "I could not confirm a completed action.", "trace": trace}
+        if reminded:
+            trace.append("Reminded once: no write had succeeded")
+        return {"reply": final_reply(final_text, state), "trace": trace}
     except TimeoutError:
         return {"reply": stop_reply("The action timed out.", state),
                 "trace": ["Action deadline exceeded"]}

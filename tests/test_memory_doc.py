@@ -48,6 +48,9 @@ class MemoryDocTest(unittest.TestCase):
         self.says("only write tools", "reads are refused")
         self.assertNotIn("this is advice", TEXT)
 
+    def test_a_missing_write_is_reminded_once_and_reported(self):
+        self.says("reminded once", "No changes were made")
+
     def test_a_failed_answer_text_falls_back_to_its_claims(self):
         self.says("the checked claims joined together")
 

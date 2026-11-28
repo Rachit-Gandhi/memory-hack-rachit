@@ -36,6 +36,11 @@ still failing: the weekly summary was complete (1,022 tokens) but the claim chec
 the answer text; the update-for-Rohan job ran out of the 60,000 total tokens on its 11th
 request, having kept reading after being told to stop.
 
+Full run of `1eb16a5` under `docker compose`: **85.5** (questions 94.4, actions 72.2,
+none harmful). Two jobs replied that a message was sent after calling no write tool. Since
+then a job with no write is reminded once and the reply says nothing changed. The reminder
+could push a write where holding back was right.
+
 ## Deleting and forgetting (highest risk)
 
 - **Detection is the model's call.** An explicit `forget_request: false` on a real request
