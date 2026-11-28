@@ -35,12 +35,12 @@ def lines(messages):
     return [x for x in messages[-1]["content"].splitlines() if re.match(r"L\d+ \|", x)]
 
 
-def cite(*needles, answer="Answer."):
-    """Reply that cites every supplied line containing one of the needles."""
+def cite(*needles, answer="Noted."):
+    """Reply whose one claim cites every supplied line containing one of the needles."""
     def reply(messages):
         ids = [x.split(" |")[0] for x in lines(messages)
                if any(n in x for n in needles)]
-        return {"known": True, "answer": answer, "cite": ids}
+        return {"known": True, "answer": answer, "claims": [{"text": answer, "cite": ids}]}
     return reply
 
 
@@ -49,9 +49,9 @@ def fact(quote, predicate, value, subject="user", part="turns.0", **extra):
                 object={"value": value}, **{"certainty": "stated", **extra})
 
 
-# TODO (later): compare RECALL_MODE=layered and matches on the dev questions:
-# score, cited evidence, tokens used and false answers per mode.
-class RecallTest(unittest.TestCase):
+class RecallCase(unittest.TestCase):
+    """Helpers only; the tests are in the subclasses."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -108,6 +108,13 @@ class RecallTest(unittest.TestCase):
     def assert_unknown(self, out):
         self.assertEqual((out["answer"], out["evidence"]), (UNKNOWN, []))
 
+    def say(self, needle, answer):
+        return cite(needle, answer=answer)
+
+
+# TODO (later): compare RECALL_MODE=layered and matches on the dev questions:
+# score, cited evidence, tokens used and false answers per mode.
+class RecallTest(RecallCase):
     # 1. Basics and abstention
 
     def test_empty_memory_abstains_without_calls(self):
@@ -126,13 +133,15 @@ class RecallTest(unittest.TestCase):
     def test_model_says_unknown(self):
         self.chat("My locker number is 214.", fact("214", "locker_number", "214"))
         self.assert_unknown(self.ask("What is my sister's name?",
-                                     {"known": False, "answer": "Priya", "cite": ["L1"]}))
+                                     {"known": False, "answer": "Priya",
+                                      "claims": [{"text": "Priya", "cite": ["L1"]}]}))
 
     def test_missing_or_invented_citation_abstains(self):
         self.chat("My locker number is 214.", fact("214", "locker_number", "214"))
         for ids in ([], ["L99"]):
-            self.assert_unknown(self.ask(
-                "Locker?", {"known": True, "answer": "999", "cite": ids}))
+            self.assert_unknown(self.ask("Locker?", {
+                "known": True, "answer": "Noted.",
+                "claims": [{"text": "Noted.", "cite": ids}]}))
 
     def test_bad_or_failed_answer_call_abstains_without_retry(self):
         self.chat("My locker number is 214.", fact("214", "locker_number", "214"))
@@ -191,6 +200,25 @@ class RecallTest(unittest.TestCase):
                                "start": "2026-11-07T20:00:00+05:30"})
         self.app("cancel_event", {"id": "e1"})
         self.ask("What about dinner?")
+        self.assertTrue(self.supplied())
+        for row in self.supplied():
+            self.assertIn("(cancelled)", row)
+
+    def test_cancelled_status_on_a_person_marks_no_other_fact(self):
+        self.app("add_person", {"id": "p1", "name": "Rohan Das", "slack": "@rohan"})
+        for subject in ("user", "Rohan Das", "Kavya"):
+            self.chat(f"Locker of {subject} is 214. Saturday dinner is cancelled.",
+                      fact("is 214", "locker_number", "214", subject),
+                      fact("dinner is cancelled", "status", "cancelled", subject))
+        self.ask("locker and dinner status?")
+        self.assertEqual(sum("status: cancelled" in x for x in self.supplied()), 3)
+        for row in self.supplied():
+            self.assertNotIn("(cancelled)", row)
+
+    def test_cancelled_app_ticket_is_marked_on_every_line(self):
+        self.app("add_task", {"key": "T-1", "title": "QA signoff", "status": "open"})
+        self.app("update_task", {"key": "T-1", "status": "cancelled"})
+        self.ask("QA signoff?")
         self.assertTrue(self.supplied())
         for row in self.supplied():
             self.assertIn("(cancelled)", row)
@@ -264,16 +292,133 @@ class RecallTest(unittest.TestCase):
                 self.addCleanup(other.store.close)
                 self.assertEqual(other.recall_mode, expected)
 
-    # 5. Hiding and budget
+    # Pass 5: the rest of a partly extracted part
 
-    def test_forget_request_text_is_hidden(self):
-        text = "Forget the Zentrix offer."
-        self.chat(text, forget=[{"part": "turns.0", "quote": text}])
+    def test_unextracted_detail_in_the_same_part_is_found(self):
+        self.chat("My locker number is 214. The spare key is under the blue pot.",
+                  fact("locker number is 214", "locker_number", "214"))
+        out = self.ask("Where is the spare key?", cite("blue pot"))
+        row = self.line("blue pot")
+        self.assertEqual(row.split("|")[1].strip(), "text")
+        self.assertNotIn("214", row)
+        self.assertEqual(out["evidence"], [
+            {"message_id": "m001", "text": "The spare key is under the blue pot."}])
+
+    def test_extracted_text_is_not_repeated_as_raw(self):
+        self.chat("My locker number is 214.",
+                  fact("locker number is 214", "locker_number", "214"))
+        self.ask("locker number?")
+        self.assertEqual(len(self.supplied()), 1)
+
+    # Pass 5: app evidence names the record and field
+
+    def test_ticket_evidence_names_record_and_field(self):
+        self.app("add_task", {"key": "T-1", "title": "QA signoff", "status": "open"})
+        self.app("update_task", {"key": "T-1", "status": "done"})
+        out = self.ask("QA signoff status?", cite("status: done"))
+        row = self.line("status: done")
+        for needle in ("QA signoff", "T-1", "data.status"):
+            self.assertIn(needle, row)
+        self.assertEqual(out["evidence"], [
+            {"message_id": "m002", "text": "data.key: T-1"},
+            {"message_id": "m001", "text": "data.title: QA signoff"},
+            {"message_id": "m002", "text": "data.status: done"}])
+
+    def test_calendar_evidence_names_record_and_field(self):
+        self.app("add_event", {"id": "e1", "title": "Dentist",
+                               "start": "2026-11-05T17:00:00+05:30"})
+        self.app("update_event", {"id": "e1", "start": "2026-11-06T18:00:00+05:30"})
+        out = self.ask("When is the dentist?", cite("2026-11-06T18:00"))
+        texts = [e["text"] for e in out["evidence"]]
+        self.assertEqual(texts, ["data.id: e1", "data.title: Dentist",
+                                 "data.start: 2026-11-06T18:00:00+05:30"])
+
+    # Pass 5: claims must be supported by what they cite
+
+    def dentist(self):
+        self.app("add_event", {"id": "e1", "title": "Dentist",
+                               "start": "2026-11-05T17:00:00+05:30"})
+
+    def claim(self, text, **extra):
+        def reply(messages):
+            ids = [x.split(" |")[0] for x in lines(messages)]
+            return {"known": True, "answer": text,
+                    "claims": [{"text": text, "cite": ids, **extra}]}
+        return reply
+
+    def test_wrong_value_with_a_real_citation_abstains(self):
         self.chat("My locker number is 214.", fact("214", "locker_number", "214"))
-        out = self.ask("Zentrix offer? Locker?")
-        self.assertTrue(any("214" in x for x in self.supplied()))
-        self.assertNotIn("Zentrix", "\n".join(self.supplied()))
-        self.assertNotIn("Zentrix", json.dumps(out["evidence"]))
+        self.assert_unknown(self.ask("locker number?", cite("214", answer="It is 999.")))
+
+    def test_wrong_date_time_or_name_abstains(self):
+        self.dentist()
+        self.memory.store.add_entity("Rohan", "person")
+        for text in ("The dentist is on Friday.", "The dentist is at 6 pm.",
+                     "The dentist is on 5 December.", "You see Dr. Mehta at the dentist.",
+                     "Rohan booked the dentist."):
+            self.assert_unknown(self.ask("When is the dentist?", self.claim(text)))
+
+    def test_same_date_in_other_words_is_accepted(self):
+        self.dentist()
+        text = "Your Dentist visit is on Thursday, 5th November 2026 at 5 pm."
+        self.assertEqual(self.ask("When is the dentist?", self.claim(text))["answer"], text)
+
+    def test_one_bad_claim_or_a_hidden_value_abstains(self):
+        self.chat("My locker number is 214.", fact("214", "locker_number", "214"))
+        good = {"text": "Your locker is 214.", "cite": ["L1"]}
+        for answer, claims in (
+                ("Your locker is 214.", [good, {"text": "Also 999.", "cite": ["L1"]}]),
+                ("Your locker is 214, code 999.", [good]),
+                ("Your locker is 214.", [{"text": "Your locker is 214.", "cite": []}]),
+                ("Your locker is 214.", [])):
+            self.assert_unknown(self.ask(
+                "locker?", {"known": True, "answer": answer, "claims": claims}))
+
+    def test_computed_claim_needs_its_inputs_in_cited_lines(self):
+        self.dentist()
+        text = "The dentist is in 2 days."
+        good = self.claim(text, computed=True, inputs=["2026-11-05"])
+        self.assertEqual(self.ask("How long until the dentist?", good)["answer"], text)
+        for extra in ({}, {"computed": True, "inputs": []},
+                      {"computed": True, "inputs": ["2026-12-25"]}):
+            self.assert_unknown(self.ask("How long until the dentist?",
+                                         self.claim(text, **extra)))
+
+    def test_a_value_only_the_question_states_is_not_support(self):
+        self.chat("My locker number is 214.", fact("214", "locker_number", "214"))
+        self.assert_unknown(self.ask("Is my locker number 999?",
+                                     cite("214", answer="Yes, it is 999.")))
+
+    def test_ordinary_words_and_list_numbers_are_accepted(self):
+        self.memory.store.add_entity("Saturday dinner", "event")
+        self.chat("My locker number is 214.", fact("214", "locker_number", "214"))
+        text = "1. Your locker is 214 (L1), if you ask before dinner."
+        self.assertNotEqual(self.ask("locker?", self.claim(text))["answer"], UNKNOWN)
+
+    def test_today_comes_from_the_latest_message_and_can_be_counted_from(self):
+        self.dentist()
+        text = "The dentist is 2 days from today, Tue 2026-11-03."
+        good = self.claim(text, computed=True, inputs=["2026-11-03", "2026-11-05"])
+        self.assertEqual(self.ask("How long until the dentist?", good)["answer"], text)
+        self.assertIn("Today: Tue 2026-11-03", self.llm.calls[-1][-1]["content"])
+
+    def test_today_alone_cannot_support_a_computed_number(self):
+        self.dentist()
+        only_today = self.claim("The dentist is in 9 days.", computed=True,
+                                inputs=["2026-11-03"])
+        self.assert_unknown(self.ask("How long until the dentist?", only_today))
+
+    def test_unconfirmed_deadline_is_reported_beside_the_current_one(self):
+        self.deadline("Nov 20")
+        self.inbound("@nikhil", "Moves to Nov 24.", fact(
+            "Nov 24", "deadline", "Nov 24", "recon migration", "data.text"))
+        out = self.ask("When is the recon migration deadline?",
+                       cite("deadline: Nov 20", answer="The deadline is Nov 20."))
+        self.assertTrue(out["answer"].startswith("The deadline is Nov 20."))
+        self.assertRegex(out["answer"], r"Unconfirmed.*@nikhil.*Nov 24")
+        self.assertEqual({e["message_id"] for e in out["evidence"]}, {"m001", "m002"})
+
+    # 5. Trace and budget
 
     def test_trace_has_no_memory_content(self):
         self.chat("My locker number is 214.", fact("214", "locker_number", "214"))

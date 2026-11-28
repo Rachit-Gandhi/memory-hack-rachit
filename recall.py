@@ -6,7 +6,7 @@ replaced and what challenges it. Code, not the model, decides each line's status
 Tiers, filled until the token budget:
 1. things named in the question or search words
 2. things dated on the days the question names
-3. keyword hits in facts, and in raw text that produced no fact
+3. keyword hits in facts, and in the clauses of raw text that no fact covers
 4. 'layered' mode only: events in the next two weeks, then the newest facts
 
 TODO: compare 'layered' and 'matches' on the dev questions (score, cited evidence,
@@ -21,6 +21,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from extract import FREE_TEXT, named_in, tokens
 from store import UTC_FORMAT, Store, offset_zone, parse_utc
+from textutil import WEEKDAYS, clauses, has_word, search_words
 from writer import USER, normalise
 
 RAW_SHARE = 0.3
@@ -33,34 +34,8 @@ ID_COST = 2
 LABEL_ORDER = {"current": 0, "unconfirmed": 1, "scheduled": 2}
 CANCELLED = {"cancelled", "canceled"}
 SEARCHABLE_FIELDS = FREE_TEXT | {"subject", "title"}
-WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-STOPWORDS = set("""a about after again am an and any anyone anything are as ask at be been
-before being but by can coming could day did do does doing for from get go going had has
-have how i if in into is it its keep know last left many me mind my need next of off on or
-our out over should so some someone something still than that the their them then there
-these thing things this those time to today tomorrow tonight up us usual want was we week
-weekend were what when where which who why will with would yesterday you your""".split()
-                ) | set(WEEKDAYS)
-
-
-def visible(hidden: list[dict], message_id: str, part: str, start: int, end: int) -> bool:
-    """The one gate for stored text: every line and snippet passes through it.
-
-    Today it hides pending forget requests. The forgetting pass plugs in here.
-    """
-    return not any(h["message_id"] == message_id and h["part"] == part
-                   and start < h["span_end"] and h["span_start"] < end for h in hidden)
-
-
-def search_words(text: str) -> list[str]:
-    words = []
-    for word in re.findall(r"\w+", text.casefold()):
-        if len(word) < 2 or word in STOPWORDS:
-            continue
-        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
-            word = word[:-1]
-        words.append(word)
-    return list(dict.fromkeys(words))
+# Clauses taken from one part of raw text.
+PIECES = 2
 
 
 def named_days(question: str, today: date) -> set[date]:
@@ -178,8 +153,52 @@ def _days(rows: list[dict], zone) -> set[date]:
     return found
 
 
+def _from_app(row: dict) -> bool:
+    return row["provenance"].get("via") == "app" and row["predicate"] != "trusted_source"
+
+
+def _fragments(row: dict, titles: dict, parts: dict) -> list[dict]:
+    """Stored text behind a fact. For an app record: which record, its title, the value."""
+    quote = row["source_text"][row["span_start"]:row["span_end"]]
+    if not _from_app(row):
+        return [{"message_id": row["message_id"], "text": quote}]
+    found = []
+
+    def add(message_id, part):
+        text = parts.get((message_id, part), "")
+        if text.strip("*"):
+            item = {"message_id": message_id, "text": f"{part}: {text}"}
+            if item not in found:
+                found.append(item)
+
+    for key in ("data.id", "data.key"):
+        add(row["message_id"], key)
+    title = titles.get(row["subject"])
+    if title:
+        add(title["message_id"], title["part"])
+    add(row["message_id"], "data.name")
+    if row["part"] in ("data.id", "data.key") and row["predicate"] != "title":
+        # The value comes from the operation itself, e.g. a cancellation.
+        found.append({"message_id": row["message_id"], "text":
+                      f"{row['provenance']['op']}: {row['predicate']} "
+                      f"{_value(row['object'])}"})
+    else:
+        add(row["message_id"], row["part"])
+    return found
+
+
+def _can_be_off(entity: dict | None) -> bool:
+    """Events and app records can be cancelled as a whole; people cannot.
+
+    A person's 'cancelled' status still shows on its own line, but marks nothing else.
+    """
+    return bool(entity) and entity["kind"] != "person" and (
+        entity["kind"] == "event" or entity["external_id"] is not None)
+
+
 def _lines(rows: list[dict], versions: dict, names: dict, cancelled: set,
-           offset: str, stamp: str) -> list[dict]:
+           offset: str, stamp: str, titles: dict, records: dict,
+           parts: dict) -> list[dict]:
     """A slot's lines. Rows asserting the same thing share one that cites every source."""
     groups: dict[tuple, list] = {}
     for row in rows:
@@ -187,66 +206,97 @@ def _lines(rows: list[dict], versions: dict, names: dict, cancelled: set,
         groups.setdefault((_label(row, versions, stamp), same), []).append(row)
     lines = []
     for (label, _), group in groups.items():
-        evidence = [{"message_id": r["message_id"],
-                     "text": r["source_text"][r["span_start"]:r["span_end"]]}
-                    for r in reversed(group)]
+        evidence = [item for r in reversed(group) for item in _fragments(r, titles, parts)]
         row = group[-1]
         subject = names.get(row["subject"], "unknown")[:80]
         if row["subject"] in cancelled:
             subject += " (cancelled)"
-        quote = " ".join(evidence[0]["text"].split())[:SNIPPET]
-        text = " | ".join((
-            label, subject, f"{row['predicate']}: {_value(row['object'])}",
-            _when(row, offset, stamp), _said(row, names), f'"{quote}"'))
-        lines.append({"label": label, "text": text, "evidence": evidence})
+        quote = " ".join(
+            row["source_text"][row["span_start"]:row["span_end"]].split())[:SNIPPET]
+        source = f'"{quote}"'
+        if _from_app(row):
+            if row["subject"] in records:
+                subject += f" ({records[row['subject']]})"
+            source = f"app field {row['part']}: {source}"
+        value = f"{row['predicate']}: {_value(row['object'])}"
+        text = " | ".join((label, subject, value, _when(row, offset, stamp),
+                           _said(row, names), source))
+        lines.append({
+            "label": label, "text": text, "evidence": evidence,
+            "slot": (row["subject"], row["predicate"], row["slot"]),
+            "note": f"Unconfirmed change from {_who(row, names)}: {subject}, {value}."})
     # By status, newest first within one.
     return sorted(reversed(lines), key=lambda line: LABEL_ORDER.get(line["label"], 3))
 
 
-def _units(store: Store, hidden: list[dict], now: datetime, entities: dict) -> list[Unit]:
+def _units(store: Store, now: datetime, entities: dict, parts: dict) -> list[Unit]:
     stamp = now.astimezone(UTC).strftime(UTC_FORMAT)
     offset = now.isoformat()[-6:]
     names = {i: "you" if i == USER else e["canonical_name"] for i, e in entities.items()}
     versions = store.versions()
     slots: dict[tuple, list] = {}
     newest = {}
+    titles = {}
     for order, row in enumerate(store.all_propositions()):
-        if visible(hidden, row["message_id"], row["part"], row["span_start"],
-                   row["span_end"]):
-            key = (row["subject"], row["predicate"], row["slot"])
-            slots.setdefault(key, []).append(row)
-            newest[key] = order
+        key = (row["subject"], row["predicate"], row["slot"])
+        slots.setdefault(key, []).append(row)
+        newest[key] = order
+        if row["predicate"] == "title" and _from_app(row):
+            titles[row["subject"]] = row
     cancelled = {
         row["subject"] for rows in slots.values() for row in rows
         if row["predicate"] == "status"
         and str(row["object"].get("value", "")).casefold() in CANCELLED
-        and _label(row, versions, stamp) == "current"}
-    return [Unit(key[0], rows, _lines(rows, versions, names, cancelled, offset, stamp),
+        and _label(row, versions, stamp) == "current"
+        and _can_be_off(entities.get(row["subject"]))}
+    records = {i: e["external_id"] for i, e in entities.items() if e["external_id"]}
+    return [Unit(key[0], rows, _lines(rows, versions, names, cancelled, offset, stamp,
+                                      titles, records, parts),
                  newest[key], _days(rows, now.tzinfo))
             for key, rows in slots.items()]
 
 
-def _raw_lines(hits: list[dict], used: set, hidden: list[dict],
-               words: list[str]) -> list[dict]:
-    """Message text that produced no fact, in case extraction missed something."""
-    lines = []
+def _uncovered(text: str, start: int, end: int, covered: list) -> str:
+    """The clause with the spans that facts already quote blanked out."""
+    kept = list(text[start:end])
+    for begin, stop in covered:
+        for index in range(max(begin, start), min(stop, end)):
+            kept[index - start] = " "
+    return "".join(kept)
+
+
+def _raw_lines(hits: list[dict], covered: dict, words: list[str]) -> list[dict]:
+    """Message text no fact stands for, in case extraction missed something.
+
+    Forgotten text is already masked in storage; masked clauses are never shown.
+    """
+    lines, seen = [], set()
     for hit in hits:
-        key = (hit["message_id"], hit["part"])
-        if key in used or hit["author_role"] == "assistant":
+        if hit["author_role"] == "assistant":
             continue
         if hit["type"] == "event" and not SEARCHABLE_FIELDS.intersection(
                 hit["part"].split(".")):
             continue
-        if not visible(hidden, *key, 0, len(hit["text"])):
-            continue
-        folded = hit["text"].casefold()
-        at = min((i for i in (folded.find(w) for w in words) if i >= 0), default=0)
-        start = max(0, min(at - SNIPPET // 3, len(hit["text"]) - SNIPPET))
-        snippet = hit["text"][start:start + SNIPPET]
-        lines.append({
-            "text": " | ".join(("text", _said(hit, {}),
-                                f'"{" ".join(snippet.split())}"')),
-            "evidence": [{"message_id": hit["message_id"], "text": snippet}]})
+        text = hit["text"]
+        spans = covered.get((hit["message_id"], hit["part"]), [])
+        found = [
+            (start, end) for start, end in clauses(text)
+            if "**" not in text[start:end]
+            and has_word(_uncovered(text, start, end, spans), words)]
+        for start, end in found[:PIECES]:
+            piece = text[start:end]
+            if len(piece) > SNIPPET:
+                folded = piece.casefold()
+                at = min((i for i in (folded.find(w) for w in words) if i >= 0), default=0)
+                begin = max(0, min(at - SNIPPET // 3, len(piece) - SNIPPET))
+                piece = piece[begin:begin + SNIPPET]
+            if (hit["message_id"], piece) in seen:
+                continue
+            seen.add((hit["message_id"], piece))
+            lines.append({
+                "label": "text", "slot": None, "note": "",
+                "text": " | ".join(("text", _said(hit, {}), f'"{" ".join(piece.split())}"')),
+                "evidence": [{"message_id": hit["message_id"], "text": piece}]})
     return lines
 
 
@@ -302,17 +352,19 @@ def _fit(lines, budget: float) -> tuple[list[dict], float]:
     return chosen, used
 
 
-def recall(store: Store, question: str, terms: list[str], hidden: list[dict], mode: str,
+def recall(store: Store, question: str, terms: list[str], mode: str,
            budget: int) -> list[dict]:
     """Numbered lines for the question, within `budget` tokens.
 
-    Each is {"id": "L1", "text": ..., "evidence": [{"message_id", "text"}]}.
+    Each has "id", "text", "evidence" [{"message_id", "text"}], "label", "slot" (None for
+    raw text) and "note" (how to report it if unconfirmed).
     """
     now = store.now()
     if now is None:
         return []
     entities = {e["id"]: e for e in store.all_entities()}
-    units = _units(store, hidden, now, entities)
+    parts = {(p["message_id"], p["part"]): p["text"] for p in store.all_parts()}
+    units = _units(store, now, entities, parts)
     asked = " ".join([question, *terms]).casefold()
     words = search_words(asked)
     hits = []
@@ -330,9 +382,12 @@ def recall(store: Store, question: str, terms: list[str], hidden: list[dict], mo
         tiers += _fill_units(units, now.date())
 
     # Raw hits get a reserved share, so many facts cannot crowd them out.
-    used_parts = {(r["message_id"], r["part"]) for u in units for r in u.rows}
-    raw, raw_cost = _fit(_raw_lines(hits, used_parts, hidden, words), budget * RAW_SHARE)
+    covered: dict[tuple, list] = {}
+    for row in (r for u in units for r in u.rows):
+        covered.setdefault((row["message_id"], row["part"]), []).append(
+            (row["span_start"], row["span_end"]))
+    raw, raw_cost = _fit(_raw_lines(hits, covered, words), budget * RAW_SHARE)
     ordered = {id(u): u for tier in tiers for u in tier}.values()
     chosen, _ = _fit((line for u in ordered for line in u.lines), budget - raw_cost)
-    return [{"id": f"L{n}", "text": f"L{n} | {line['text']}", "evidence": line["evidence"]}
+    return [{**line, "id": f"L{n}", "text": f"L{n} | {line['text']}"}
             for n, line in enumerate(chosen + raw, 1)]

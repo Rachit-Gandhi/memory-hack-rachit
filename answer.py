@@ -1,12 +1,15 @@
 """/answer: widen the question, recall memory lines, answer from them or say unknown.
 
 Two model calls at most, under 4,000 input tokens together. The first sees only the
-question. The second's answer is used only if it cites a line it was given.
+question. The second's answer is used only if every claim cites lines it was given and
+code finds the claim's values in them (claims.py).
 """
 from __future__ import annotations
 
+import re
 import traceback
 
+from claims import supported
 from extract import clip, estimate, parse, tokens
 from recall import recall
 from store import Store
@@ -18,7 +21,7 @@ QUESTION_CAP = 400
 MAX_TERMS = 15
 MAX_EVIDENCE = 20
 EXPAND_OUTPUT, EXPAND_TIMEOUT = 150, 8
-ANSWER_OUTPUT, ANSWER_TIMEOUT = 400, 18
+ANSWER_OUTPUT, ANSWER_TIMEOUT = 1000, 18
 
 EXPAND_SYSTEM = """You help search a personal assistant's memory.
 Give up to 15 single search words for the question: synonyms, related words and names the
@@ -38,11 +41,16 @@ Rules:
 - Mention relevant changes, unconfirmed updates and who sent them, and anything related
   that is important or still to do.
 - Do not give another person's fact as the user's.
-Reply with JSON only: {"known":true,"answer":"","cite":["L1"]}
-cite every line you used. If the lines do not answer the question: {"known":false}"""
+Reply with JSON only:
+{"known":true,"answer":"","claims":[{"text":"","cite":["L1"],"computed":false,"inputs":[]}]}
+- claims: every factual statement in the answer, each with all the lines that support it.
+- Copy values, dates and names as the lines give them.
+- Only for a number you worked out (a count, days between dates): computed true, and
+  inputs = the values you used, copied exactly from the cited lines or the Today line.
+If the lines do not answer the question: {"known":false}"""
 
 
-def answer(store: Store, llm, question: str, hidden: list[dict], mode: str) -> dict:
+def answer(store: Store, llm, question: str, mode: str) -> dict:
     trace = [f"Recall mode: {mode}"]
     now = store.now()
     if now is None:
@@ -67,9 +75,11 @@ def answer(store: Store, llm, question: str, hidden: list[dict], mode: str) -> d
         if isinstance(found, list) else []
     trace.append(f"Extra search words: {', '.join(terms) or 'none'}")
 
-    head = f"Now: {now:%a %Y-%m-%d %H:%M} (local)\nQuestion: {question}\nMemory:\n"
+    # "Today" is the latest message's date, never this machine's clock.
+    head = (f"Today: {now:%a %Y-%m-%d}, time {now:%H:%M}\nQuestion: {question}\n"
+            "Memory:\n")
     room = TOTAL - spent - tokens(SYSTEM + " " + head) - 10
-    lines = recall(store, question, terms, hidden, mode, room)
+    lines = recall(store, question, terms, mode, room)
     trace.append(f"Memory lines supplied: {len(lines)}")
     if not lines:
         return _unknown(trace, "Nothing relevant was found")
@@ -78,19 +88,29 @@ def answer(store: Store, llm, question: str, hidden: list[dict], mode: str) -> d
     reply = call(SYSTEM, head + body, ANSWER_OUTPUT, ANSWER_TIMEOUT)
     if reply is None:
         return _unknown(trace, "No readable answer")
-    text, cited = reply.get("answer"), reply.get("cite")
+    text = reply.get("answer")
     if reply.get("known") is not True or not isinstance(text, str) or not text.strip():
         return _unknown(trace, "The lines do not answer the question")
-    by_id = {line["id"]: line for line in lines}
-    used = [by_id[i] for i in dict.fromkeys(c for c in cited if isinstance(c, str))
-            if i in by_id] if isinstance(cited, list) else []
-    if not used:
-        return _unknown(trace, "The answer cited no supplied line")
+    names = [str(name) for entity in store.all_entities()
+             for name in (entity["canonical_name"], *entity["aliases"])]
+    used = supported(text, reply.get("claims"), lines, f"{head} {question}", names)
+    if isinstance(used, str):
+        return _unknown(trace, used)
+    text = re.sub(r"\s*\(L\d+(?:,\s*L\d+)*\)", "", text).strip()
+    # A current value is never reported without the open challenge to it.
+    slots = {line["slot"] for line in used if line["label"] == "current"}
+    for line in lines:
+        if line["label"] == "unconfirmed" and (line["slot"] in slots or line in used):
+            if line not in used:
+                used.append(line)
+            elif re.search(r"unconfirmed|not (?:yet )?(?:been )?confirmed", text, re.I):
+                continue
+            text += " " + line["note"]
     evidence = []
     for line in used:
         evidence += [item for item in line["evidence"] if item not in evidence]
     trace.append(f"Cited: {', '.join(line['id'] for line in used)}")
-    return {"answer": text.strip(), "evidence": evidence[:MAX_EVIDENCE], "trace": trace}
+    return {"answer": text, "evidence": evidence[:MAX_EVIDENCE], "trace": trace}
 
 
 def _unknown(trace: list[str], reason: str) -> dict:

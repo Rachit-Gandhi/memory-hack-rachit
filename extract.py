@@ -158,8 +158,9 @@ def render(part: dict, text: str) -> str:
     return f"[{part['part']} | {part['author_role']}{author}] {text}\n"
 
 
-def pack(parts: list[dict], budget: int, count: int) -> list[str]:
-    """Fill up to `count` bodies of `budget` tokens. What does not fit stays raw only."""
+def pack(parts: list[dict], budget: int, count: int) -> tuple[list[str], bool]:
+    """Fill up to `count` bodies of `budget` tokens, and say if anything did not fit.
+    What does not fit stays raw only."""
     queue = [(p, p["text"]) for p in parts]
     bodies = []
     while queue and len(bodies) < count:
@@ -179,7 +180,7 @@ def pack(parts: list[dict], budget: int, count: int) -> list[str]:
         if not body:
             break
         bodies.append(body)
-    return bodies
+    return bodies, bool(queue)
 
 
 def parse(reply: str) -> dict | None:
@@ -210,6 +211,8 @@ class Result:
     def __init__(self) -> None:
         self.facts, self.trust, self.forgets = [], [], []
         self.entity_refs, self.fact_refs = {}, {}
+        # unread: some of the message never got a readable reply.
+        self.calls, self.spent, self.unread = 0, 0, False
 
 
 def check(data: dict, message: dict, result: Result, missing: dict) -> None:
@@ -220,6 +223,10 @@ def check(data: dict, message: dict, result: Result, missing: dict) -> None:
                           ("facts", result.facts)):
         for item in items(data, key):
             name = item.get("part")
+            if isinstance(name, str):
+                # The model may echo the whole label: '[turns.0 | user]'.
+                name = name.split("|")[0].strip(" []")
+                item = {**item, "part": name}
             part = parts.get(name) if isinstance(name, str) else None
             if part is None or part["author_role"] == "assistant":
                 continue
@@ -285,9 +292,9 @@ def extract(store: Store, llm, message: dict) -> Result:
     parts = shown_parts(message)
     one_call = PER_CALL - base - 10
     if sum(tokens(render(p, p["text"])) + 1 for p in parts) <= one_call:
-        bodies = pack(parts, one_call, 1)
+        bodies, result.unread = pack(parts, one_call, 1)
     else:
-        bodies = pack(parts, TOTAL // 2 - base - 10, 2)
+        bodies, result.unread = pack(parts, TOTAL // 2 - base - 10, 2)
     spent, calls, missing, unreadable = 0, 0, {}, None
 
     def call(messages):
@@ -307,6 +314,7 @@ def extract(store: Store, llm, message: dict) -> Result:
         messages = prompt(head + body)
         reply = call(messages)
         if reply is None:
+            result.unread = True
             continue
         data = parse(reply)
         if data is None:
@@ -314,8 +322,10 @@ def extract(store: Store, llm, message: dict) -> Result:
         else:
             check(data, message, result, missing)
 
-    # The second call, if still free: fix an unreadable reply or unmatched quotes.
-    if calls == 1 and (unreadable or missing):
+    # The second call, if still free: fix an unreadable reply or unmatched quotes. A
+    # forget request keeps it for finding what to remove.
+    forgetting = result.forgets or "forget" in missing
+    if calls == 1 and not forgetting and (unreadable or missing):
         retry = unreadable
         if retry is None:
             cited = {str(i.get("part")) for found in missing.values() for i in found}
@@ -328,6 +338,8 @@ def extract(store: Store, llm, message: dict) -> Result:
             reply = call(retry)
             data = parse(reply) if reply is not None else None
             if data is not None:
+                if retry is unreadable:
+                    unreadable = None
                 check(data, message, result, {})
 
     # A forget request is never lost: without a usable quote it covers the whole part.
@@ -337,4 +349,6 @@ def extract(store: Store, llm, message: dict) -> Result:
         if any(f["part"] == name for f in result.forgets):
             continue
         result.forgets.append({"part": name, "span": (0, len(texts[name])), "role": "user"})
+    result.unread = result.unread or unreadable is not None
+    result.calls, result.spent = calls, spent
     return result

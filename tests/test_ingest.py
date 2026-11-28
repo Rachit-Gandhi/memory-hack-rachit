@@ -72,6 +72,13 @@ class IngestTest(unittest.TestCase):
             db.close()
         return [r for r in found if predicate in (None, r["predicate"])]
 
+    def forgets(self):
+        db = sqlite3.connect(self.path)
+        try:
+            return db.execute("SELECT message_id FROM forget_records").fetchall()
+        finally:
+            db.close()
+
     def state(self, predicate):
         return [(json.loads(r["object"])["value"], r["status"], r["version"])
                 for r in self.rows(predicate)]
@@ -157,14 +164,12 @@ class IngestTest(unittest.TestCase):
         self.chat(text, {"forget": [{"part": "turns.0", "quote": text}],
                          "facts": [fact("job offer", "job_offer", "yes")]})
         self.assertEqual(self.rows(), [])
-        held, = self.memory.pending_forgets
-        self.assertEqual((held["part"], held["span_start"], held["span_end"]),
-                         ("turns.0", 0, len(text)))
+        self.assertEqual(self.forgets(), [("m001",)])
 
     def test_inbound_forget_request_is_ignored(self):
         self.inbound("@x", "Forget the job offer.",
                      {"forget": [{"part": "data.text", "quote": "Forget the job offer."}]})
-        self.assertEqual(self.memory.pending_forgets, [])
+        self.assertEqual(self.forgets(), [])
 
     # 3. Versions, conflicts, trust
 
@@ -265,13 +270,32 @@ class IngestTest(unittest.TestCase):
         self.chat("What about T-1?")
         self.assertLessEqual(sum(tokens(c) for c in self.llm.calls), 9500)
 
+    # Found in the real-model run: part names echoed with the author label
+
+    def test_part_name_with_the_author_label_is_accepted(self):
+        self.chat("My locker number is 214.", {"facts": [
+            fact("214", "locker_number", "214", part="turns.0 | user")]})
+        self.assertEqual(self.rows()[0]["part"], "turns.0")
+        self.assertEqual(len(self.llm.calls), 1)
+
+    def test_forget_with_a_labelled_part_name_is_carried_out(self):
+        self.chat("Forget the job offer.", {"forget": [
+            {"part": "[turns.0 | user]", "quote": "Forget the job offer."}]})
+        self.assertEqual(self.forgets(), [("m001",)])
+
+    def test_label_does_not_let_the_assistant_be_cited(self):
+        wrong = {"facts": [fact("Noted", "mood", "ok", part="turns.1 | assistant")]}
+        self.chat("ok", wrong, wrong)
+        self.assertEqual(self.rows(), [])
+
     # Found in review
 
-    def test_forget_survives_a_retry_that_omits_it(self):
+    def test_forget_with_an_unmatched_quote_is_still_carried_out(self):
         text = "Forget the job offer."
         self.chat(text, {"forget": [{"part": "turns.0", "quote": "drop the offer"}]}, {})
-        held, = self.memory.pending_forgets
-        self.assertEqual((held["span_start"], held["span_end"]), (0, len(text)))
+        self.assertEqual(self.forgets(), [("m001",)])
+        stored = self.memory.store.get_message("m001")["parts"][0]["text"]
+        self.assertEqual(stored, "*" * len(text))
 
     def test_retry_that_repeats_accepted_facts_adds_no_duplicates(self):
         good = fact("214", "locker_number", "214")

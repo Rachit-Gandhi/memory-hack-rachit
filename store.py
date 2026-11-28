@@ -6,6 +6,7 @@ decided by the callers.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import uuid
@@ -374,7 +375,7 @@ class Store:
                 for r in self._all("SELECT * FROM proposition_versions")}
 
     def all_mentions(self) -> list[dict]:
-        return self._all("SELECT proposition_id, entity_id FROM mentions")
+        return self._all("SELECT proposition_id, entity_id, span FROM mentions")
 
     def search_parts(self, query: str, limit: int) -> list[dict]:
         """Full-text hits over stored message text, best first."""
@@ -385,6 +386,67 @@ class Store:
             "JOIN messages AS m ON m.id = p.message_id "
             "WHERE message_parts_fts MATCH ? ORDER BY f.rank, p.id DESC LIMIT ?",
             (query, limit))
+
+    def all_parts(self) -> list[dict]:
+        """Every stored text part with its message's time, oldest first."""
+        return self._all(
+            "SELECT p.message_id, p.part, p.author_role, p.author, p.text, m.ts, "
+            "m.utc_offset, m.type, m.op FROM message_parts AS p "
+            "JOIN messages AS m ON m.id = p.message_id ORDER BY p.id")
+
+    # Forgetting
+
+    def mask_part(self, message_id: str, part: str, text: str) -> None:
+        """Replace a part's text. Triggers take the old words out of the index."""
+        with self.transaction() as db:
+            db.execute("UPDATE message_parts SET text = ? WHERE message_id = ? AND part = ?",
+                       (text, message_id, part))
+
+    def delete_propositions(self, ids: list[str]) -> None:
+        with self.transaction() as db:
+            db.executemany("DELETE FROM propositions WHERE id = ?", [(i,) for i in ids])
+
+    def delete_unused_entity(self, entity_id: str) -> None:
+        """Delete an entity that nothing refers to any more."""
+        with self.transaction() as db:
+            db.execute(
+                "DELETE FROM entities WHERE id = :id "
+                "AND NOT EXISTS (SELECT 1 FROM propositions "
+                "WHERE subject = :id OR asserted_by = :id) "
+                "AND NOT EXISTS (SELECT 1 FROM mentions WHERE entity_id = :id) "
+                "AND NOT EXISTS (SELECT 1 FROM trusted_users "
+                "WHERE entity_id = :id OR trusted_id = :id) "
+                "AND NOT EXISTS (SELECT 1 FROM entities WHERE merged_into = :id)",
+                {"id": entity_id})
+
+    def scrub_entities(self, terms, mask: str) -> None:
+        """Mask forgotten terms in the names of entities that must stay."""
+        if not terms:
+            return
+        pattern = re.compile("|".join(map(re.escape, terms)), re.IGNORECASE)
+
+        def clean(name):
+            return pattern.sub(lambda m: mask * len(m.group()), str(name))
+
+        with self.transaction() as db:
+            for entity in self.all_entities():
+                db.execute(
+                    "UPDATE entities SET canonical_name = ?, aliases = ?, handles = ? "
+                    "WHERE id = ?",
+                    (clean(entity["canonical_name"]),
+                     canonical_json([clean(a) for a in entity["aliases"]]),
+                     canonical_json([clean(h) for h in entity["handles"]]), entity["id"]))
+
+    def delete_mention(self, proposition_id: str, entity_id: str) -> None:
+        with self.transaction() as db:
+            db.execute("DELETE FROM mentions WHERE proposition_id = ? AND entity_id = ?",
+                       (proposition_id, entity_id))
+
+    def add_forget_record(self, message_id: str, ts: str) -> None:
+        """That a forget happened, and nothing about what it was."""
+        with self.transaction() as db:
+            db.execute("INSERT INTO forget_records (id, message_id, created_at) "
+                       "VALUES (?, ?, ?)", (uuid.uuid4().hex, message_id, ts))
 
     def get_evidence(self, proposition_id: str) -> dict | None:
         """The quoted span behind a proposition, with who wrote it and when."""

@@ -5,15 +5,16 @@ import traceback
 
 import app_events
 import extract
+import forget
 from store import Store
 from writer import USER, Rejected, Writer, is_protected
 
 
 def ingest(store: Store, llm, message: dict) -> list[dict]:
-    """Update memory for one message. Returns the user's forget requests in it.
+    """Update memory for one message, then carry out any forget request in it.
 
-    A repeated id changes nothing. A failure after the raw text is stored is logged,
-    never raised, so the message itself is kept.
+    Returns those requests. A repeated id changes nothing. A failure after the raw text
+    is stored is logged, never raised, so the message itself is kept.
     """
     if not store.add_message(message):
         return []
@@ -29,6 +30,7 @@ def ingest(store: Store, llm, message: dict) -> list[dict]:
             traceback.print_exc()
     if not extract.needs_model(record):
         return []
+    result = None
     try:
         # The model is called outside any transaction.
         result = extract.extract(store, llm, record)
@@ -36,10 +38,21 @@ def ingest(store: Store, llm, message: dict) -> list[dict]:
             _write(writer, result)
     except Exception:
         traceback.print_exc()
-        return []
-    return [{"message_id": record["id"], "part": f["part"],
-             "span_start": f["span"][0], "span_end": f["span"][1]}
-            for f in result.forgets]
+    requests = [{"message_id": record["id"], "part": f["part"],
+                 "span_start": f["span"][0], "span_end": f["span"][1]}
+                for f in (result.forgets if result else [])]
+    if result is None or result.unread:
+        # A request in the unread text must not be missed.
+        requests += [r for r in forget.detect(record) if not any(
+            r["part"] == q["part"] and r["span_start"] < q["span_end"]
+            and q["span_start"] < r["span_end"] for q in requests)]
+    if requests:
+        try:
+            forget.run(store, llm, record, requests,
+                       result.calls if result else 2, result.spent if result else 0)
+        except Exception:
+            traceback.print_exc()
+    return requests
 
 
 def _learn_user_handles(writer: Writer, data: dict) -> None:
