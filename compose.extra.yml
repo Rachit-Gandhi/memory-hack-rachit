@@ -1,0 +1,6 @@
+# Extra settings for the "memory" service, added to docker-compose.yml with -f.
+services:
+  memory:
+    environment:
+      # Which stored lines /answer may use: layered or matches (see recall.py).
+      - RECALL_MODE=${RECALL_MODE:-layered}

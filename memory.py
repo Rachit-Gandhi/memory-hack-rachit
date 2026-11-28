@@ -12,6 +12,7 @@ import os
 import urllib.request
 from pathlib import Path
 
+from answer import answer
 from ingest import ingest
 from store import Store
 
@@ -39,9 +40,21 @@ def llm(messages, max_tokens: int = 500, temperature: float = 0.2,
         return json.loads(r.read())["choices"][0]["message"]["content"] or ""
 
 
+RECALL_MODES = ("layered", "matches")
+
+
+def recall_mode_from_env() -> str:
+    mode = os.environ.get("RECALL_MODE", "").strip().lower() or "layered"
+    if mode not in RECALL_MODES:
+        print(f"Unknown RECALL_MODE {mode!r}; using layered", flush=True)
+        return "layered"
+    return mode
+
+
 class MemorySystem:
     def __init__(self, db_path: str | None = None, llm=llm) -> None:
         self.llm = llm
+        self.recall_mode = recall_mode_from_env()
         # The user's forget requests, waiting for the forgetting pass to act on them.
         self.pending_forgets: list[dict] = []
         default = str(Path(__file__).with_name("memory.db"))
@@ -82,12 +95,7 @@ class MemorySystem:
         actually used. If you don't know, say so: abstaining scores 0, a confident wrong
         answer scores -0.25.
         """
-        print("Answer requested; no memory is available", flush=True)
-        return {
-            "answer": "No memory Found",
-            "evidence": [],
-            "trace": ["Answering from memory is not implemented yet"],
-        }
+        return answer(self.store, self.llm, question, self.pending_forgets, self.recall_mode)
 
     def act(self, request: str, world: dict) -> dict:
         """Carry out `request` using the mock world. "Now" is the latest message's timestamp.

@@ -94,19 +94,21 @@ def shown_parts(message: dict) -> list[dict]:
     return [p for p in message["parts"] if keep.intersection(p["part"].split("."))]
 
 
+def named_in(entity: dict, text: str) -> bool:
+    """True if casefolded `text` uses the entity's name, an alias or a handle."""
+    for name in (entity["canonical_name"], *entity["aliases"], *entity["handles"]):
+        name = str(name).casefold()
+        if len(name) >= 3 and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text):
+            return True
+    return False
+
+
 def candidates(store: Store, message: dict) -> tuple[str, dict, dict]:
     """Known entities and facts to reuse: (text, entity refs, fact refs)."""
     text = " ".join(p["text"] for p in message["parts"]).casefold()
     entities = {e["id"]: e for e in store.all_entities()}
 
-    def named(entity):
-        for name in (entity["canonical_name"], *entity["aliases"], *entity["handles"]):
-            name = str(name).casefold()
-            if len(name) >= 3 and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text):
-                return True
-        return False
-
-    chosen = [i for i, e in entities.items() if i != USER and named(e)]
+    chosen = [i for i, e in entities.items() if i != USER and named_in(e, text)]
     chosen = [USER] * (USER in entities) + chosen + store.recent_subjects(10)
     lines, entity_refs, fact_refs, used = [], {}, {}, 0
     for entity_id in dict.fromkeys(chosen):

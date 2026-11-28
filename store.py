@@ -354,6 +354,38 @@ class Store:
             row["provenance"] = json.loads(row["provenance"])
         return row
 
+    def all_propositions(self) -> list[dict]:
+        """Every claim not retracted, with its source text, oldest first."""
+        rows = self._all(
+            "SELECT q.*, p.text AS source_text, p.author_role, p.author, m.ts, "
+            "m.utc_offset FROM propositions AS q "
+            "JOIN message_parts AS p ON p.message_id = q.message_id AND p.part = q.part "
+            "JOIN messages AS m ON m.id = q.message_id "
+            "WHERE q.status <> 'retracted' ORDER BY q.rowid")
+        for row in rows:
+            row["object"] = json.loads(row["object"])
+            row["provenance"] = json.loads(row["provenance"])
+        return rows
+
+    def versions(self) -> dict[tuple, tuple]:
+        """(subject, predicate, slot, version) -> (starts_at, ends_before)."""
+        return {(r["subject"], r["predicate"], r["slot"], r["version"]):
+                (r["starts_at"], r["ends_before"])
+                for r in self._all("SELECT * FROM proposition_versions")}
+
+    def all_mentions(self) -> list[dict]:
+        return self._all("SELECT proposition_id, entity_id FROM mentions")
+
+    def search_parts(self, query: str, limit: int) -> list[dict]:
+        """Full-text hits over stored message text, best first."""
+        return self._all(
+            "SELECT p.message_id, p.part, p.author_role, p.author, p.text, m.ts, "
+            "m.utc_offset, m.type FROM message_parts_fts AS f "
+            "JOIN message_parts AS p ON p.id = f.rowid "
+            "JOIN messages AS m ON m.id = p.message_id "
+            "WHERE message_parts_fts MATCH ? ORDER BY f.rank, p.id DESC LIMIT ?",
+            (query, limit))
+
     def get_evidence(self, proposition_id: str) -> dict | None:
         """The quoted span behind a proposition, with who wrote it and when."""
         row = self._one(
