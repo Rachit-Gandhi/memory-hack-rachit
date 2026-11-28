@@ -21,7 +21,7 @@ QUESTION_CAP = 400
 MAX_TERMS = 15
 MAX_EVIDENCE = 20
 EXPAND_OUTPUT, EXPAND_TIMEOUT = 150, 8
-ANSWER_OUTPUT, ANSWER_TIMEOUT = 1000, 18
+ANSWER_OUTPUT, ANSWER_TIMEOUT = 1500, 18
 
 EXPAND_SYSTEM = """You help search a personal assistant's memory.
 Give up to 15 single search words for the question: synonyms, related words and names the
@@ -95,9 +95,13 @@ def answer(store: Store, llm, question: str, mode: str) -> dict:
         return _unknown(trace, "The lines do not answer the question")
     names = [str(name) for entity in store.all_entities()
              for name in (entity["canonical_name"], *entity["aliases"])]
-    used = supported(text, reply.get("claims"), lines, f"{head} {question}", names)
-    if isinstance(used, str):
-        return _unknown(trace, used)
+    checked = supported(text, reply.get("claims"), lines, f"{head} {question}", names)
+    if isinstance(checked, str):
+        return _unknown(trace, checked)
+    used, given = checked
+    if given != text:
+        trace.append("Answer replaced by its checked claims")
+        text = given
     text = re.sub(r"\s*\(L\d+(?:,\s*L\d+)*\)", "", text).strip()
     # A current value is never reported without the open challenge to it.
     slots = {line["slot"] for line in used if line["label"] == "current"}

@@ -19,6 +19,10 @@ from writer import USER
 
 ALLOWED_MODEL = "deepseek/deepseek-v4.1-flash"
 MAX_CALLS = 12
+# One call picks the apps; the rest belong to the agent.
+AGENT_CALLS = MAX_CALLS - 1
+# From this agent call on, it is told to stop reading and act.
+ACT_FROM_CALL = 8
 MAX_INPUT_TOKENS = 8_000
 MAX_TOTAL_TOKENS = 60_000
 # The harness allows 90 s; leave time to send the reply.
@@ -107,6 +111,47 @@ def _oldest(items: list) -> int:
     if all(times):
         return times.index(min(times))
     return len(items) - 1
+
+
+def running_low(call: int, spent: int) -> bool:
+    """Is it time to stop reading? `call` is the agent call about to be sent."""
+    return call >= ACT_FROM_CALL or MAX_TOTAL_TOKENS - spent < 3 * MAX_INPUT_TOKENS
+
+
+def input_limit(low: bool, spent: int) -> int:
+    """Token cap for the next request; when low, leave room for a write and a reply."""
+    full = MAX_INPUT_TOKENS - 100
+    if not low:
+        return full
+    return min(full, max((MAX_TOTAL_TOKENS - spent) // 3, 3_000))
+
+
+def write_schemas(tools: list) -> list:
+    return [tool for tool in tools
+            if tool.get("function", {}).get("name") in WRITE_PREREQUISITES]
+
+
+def with_countdown(messages: list, call: int, low: bool = False) -> list:
+    """The messages with the calls left added to the system message, for agent call `call`.
+
+    `call` counts from 1. The caller's messages are not changed.
+    """
+    line = f"Model calls remaining, including this one: {AGENT_CALLS - call + 1}."
+    if low or call >= ACT_FROM_CALL:
+        line += (" Stop reading now: make the writes the job needs with what you have, then "
+                 "reply. The rules above still apply: do not make any change that is unsafe "
+                 "or ambiguous.")
+    counted = list(messages)
+    for index, message in enumerate(counted):
+        if message.get("role") in ("system", "developer"):
+            content = message.get("content") or ""
+            if isinstance(content, list):
+                content = [*content, {"type": "text", "text": "\n\n" + line}]
+            else:
+                content = f"{content}\n\n{line}"
+            counted[index] = {**message, "content": content}
+            break
+    return counted
 
 
 def billable_text(request: dict) -> str:
@@ -236,6 +281,20 @@ class RunState:
     unknown: set[tuple[str, str]] = field(default_factory=set)
     done: set[tuple[str, str]] = field(default_factory=set)
 
+    # Set when calls or tokens run low: no more reads in this job.
+    writes_only: bool = False
+
+    def refusal(self, name: str) -> str | None:
+        """Why this tool may not run now, before looking at its arguments."""
+        if name not in self.allowed:
+            return "This tool is outside the action's allowed scope."
+        if self.writes_only and name not in WRITE_PREREQUISITES:
+            return "No more reading in this job: make the writes with what you have, then reply."
+        required = write_prerequisites(name)
+        if required and not (required & self.reads_succeeded):
+            return "Read the relevant existing record first; no write was sent."
+        return None
+
     def remaining(self) -> float:
         return max(0.1, self.deadline - time.monotonic())
 
@@ -298,12 +357,23 @@ async def run_action(request: str, world: dict, store, recall_mode: str) -> dict
         class BudgetedClient(LiteLLMClient):
             def __init__(self):
                 self.calls = 0
+                self.agent_calls = 0
                 self.total = 0
 
             async def acompletion(self, model, messages, tools, **kwargs):
                 # LiteLLM's OpenAI-compatible client hands the exact message/schema payload
-                # it will transmit to this boundary.
-                messages = fit_messages(messages, tools, MAX_INPUT_TOKENS - 100, kwargs)
+                # it will transmit to this boundary. Only agent calls carry tools.
+                limit = MAX_INPUT_TOKENS - 100
+                is_agent = bool(tools)  # the app-picking call carries no tools
+                if tools:
+                    call = self.agent_calls + 1
+                    low = running_low(call, self.total)
+                    messages = with_countdown(messages, call, low)
+                    limit = input_limit(low, self.total)
+                    if low:
+                        state.writes_only = True
+                        tools = write_schemas(tools) or None
+                messages = fit_messages(messages, tools, limit, kwargs)
                 request_data = {"messages": messages, "tools": tools, **kwargs}
                 amount = approx_tokens(billable_text(request_data))
                 if amount > MAX_INPUT_TOKENS:
@@ -315,6 +385,7 @@ async def run_action(request: str, world: dict, store, recall_mode: str) -> dict
                 if time.monotonic() >= state.deadline:
                     raise TimeoutError("action deadline expired")
                 self.calls += 1
+                self.agent_calls += is_agent
                 self.total += amount
                 return await super().acompletion(model, messages, tools, **kwargs)
 
@@ -330,11 +401,9 @@ async def run_action(request: str, world: dict, store, recall_mode: str) -> dict
                         self.function_schema.get("parameters", {})))
 
             async def run_async(self, *, args: dict, tool_context):
-                if self.name not in state.allowed:
-                    return {"error": "This tool is outside the action's allowed scope."}
-                required_reads = write_prerequisites(self.name)
-                if required_reads and not (required_reads & state.reads_succeeded):
-                    return {"error": "Read the relevant existing record first; no write was sent."}
+                refused = state.refusal(self.name)
+                if refused:
+                    return {"error": refused}
                 is_write = self.name in WRITE_PREREQUISITES
                 if is_write:
                     refused = state.begin_write(self.name, args)
@@ -409,7 +478,7 @@ async def run_action(request: str, world: dict, store, recall_mode: str) -> dict
             async for event in runner.run_async(user_id="one-act", session_id=session.id,
                                                 new_message=user_message,
                                                 run_config=RunConfig(
-                                                    max_llm_calls=MAX_CALLS - 1)):
+                                                    max_llm_calls=AGENT_CALLS)):
                 if event.is_final_response() and event.content and event.content.parts:
                     final_text = "".join(part.text or "" for part in event.content.parts).strip()
 

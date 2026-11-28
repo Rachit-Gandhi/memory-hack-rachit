@@ -30,11 +30,36 @@ class MemoryDocTest(unittest.TestCase):
                   f"{extract.TOTAL:,}")
 
     def test_actions_match_the_runner(self):
-        self.says("One model call", "read-only", "any successful read in the same app",
+        self.says("One model call", "read-only", "one of the read tools listed for it",
+                  "plus contacts", "calls remain",
                   "oldest tool results", "Nobody answers", f"{act.RECALL_BUDGET:,}",
                   f"{act.MAX_CALLS} calls", f"{act.MAX_INPUT_TOKENS:,}",
                   f"{act.MAX_TOTAL_TOKENS:,}", f"{act.ACT_TIMEOUT_SECONDS} seconds")
         self.assertNotIn("matching read", TEXT)
+
+    def test_quoted_text_limits_are_stated(self):
+        self.says("the flag is not stored", "recalled under the message sender's name")
+
+    def test_the_first_value_and_lists_are_described(self):
+        self.says("The first stated value in a history is accepted from any source",
+                  "keep each value separately")
+
+    def test_late_in_a_job_only_writes_are_offered(self):
+        self.says("only write tools", "reads are refused")
+        self.assertNotIn("this is advice", TEXT)
+
+    def test_a_failed_answer_text_falls_back_to_its_claims(self):
+        self.says("the checked claims joined together")
+
+    def test_claim_checks_are_not_overclaimed(self):
+        self.says("other wording is not checked")
+
+    def test_forget_limits_are_stated(self):
+        self.says("a differently worded one can survive", "previous user message")
+        self.assertNotIn("every repeat of the forgotten", TEXT)
+
+    def test_app_records_from_the_assistant_become_facts(self):
+        self.says("app records the assistant created or changed")
 
     def test_tools_name_both_assistants_and_models(self):
         self.says("claude-sonnet-5-5", "Codex with GPT Luna (high")

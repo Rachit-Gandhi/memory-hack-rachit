@@ -31,6 +31,11 @@ Score **77.0**: questions 74.9 (16 correct, 3 wrong, 1 hallucinated), actions 80
 
 Job-only runs before it scored 70.0 (first merge) and 80.0 (new action rules), weighted.
 
+Rerun of the two items after a 1,500-token answer limit and a calls-remaining line, both
+still failing: the weekly summary was complete (1,022 tokens) but the claim check rejected
+the answer text; the update-for-Rohan job ran out of the 60,000 total tokens on its 11th
+request, having kept reading after being told to stop.
+
 ## Deleting and forgetting (highest risk)
 
 - **Detection is the model's call.** An explicit `forget_request: false` on a real request
@@ -48,6 +53,10 @@ Job-only runs before it scored 70.0 (first merge) and 80.0 (new action rules), w
 - **Text only.** A later message that repeats a forgotten fact is stored again.
 
 ## Trust and versions
+
+- **Quoted text is not remembered as quoted.** The flag limits what a claim may do when it
+  arrives but is not stored: pasted text in the user's chat can fill an empty fact and be
+  recalled as said by the user.
 
 - **Reporter trust is narrow.** Only whoever first set the current value may change it. If
   the user recorded it before the real owner did, the owner's change stays unconfirmed.
@@ -83,7 +92,9 @@ Job-only runs before it scored 70.0 (first merge) and 80.0 (new action rules), w
   was dated today.
 - **Completions can leave the task open.** A `completed` fact does not replace the `task`
   fact; only the later-wins prompt rule covers it.
-- **The weekly summary can exceed 1,000 output tokens** and is then unreadable.
+- **A failed summary text is replaced by its claims** joined together, which can read
+  badly or answer a yes/no question indirectly. One failing claim still rejects it all.
+  Not yet run on the real model.
 - **Derived answers are often blocked** ("next episode is 6", a total of episodes) when the
   model does not mark the number as computed.
 
@@ -102,8 +113,9 @@ Job-only runs before it scored 70.0 (first merge) and 80.0 (new action rules), w
 
 ## Actions (`/act`)
 
-- **Open-ended jobs can spend every call reading** and end without acting. Nothing tells
-  the agent how many calls remain.
+- **Late in a job only writes are offered** (from the eighth agent call, or under 24,000
+  tokens left). A write whose required read never happened is then impossible, and the agent
+  may write from trimmed or thin context. Not yet run on the real model.
 - **The app choice is one model call** on the job text alone. A missed app cannot be added
   later in the job; a wrong `write: true` leaves only read-before-write and the prompt.
 - **Writing jobs get every write tool of the chosen apps,** including cancel-for-everyone.

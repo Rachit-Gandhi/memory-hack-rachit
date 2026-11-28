@@ -19,10 +19,11 @@ def tokens(messages):
 
 class FakeLLM:
     def __init__(self):
-        self.replies, self.calls = [], []
+        self.replies, self.calls, self.options = [], [], []
 
     def __call__(self, messages, **kwargs):
         self.calls.append(messages)
+        self.options.append(kwargs)
         reply = self.replies.pop(0) if self.replies else {}
         if isinstance(reply, Exception):
             raise reply
@@ -129,6 +130,12 @@ class RecallTest(RecallCase):
         self.assertEqual(out["evidence"],
                          [{"message_id": mid, "text": "locker number is 214"}])
         self.assertEqual(len(self.llm.calls), 2)
+
+    def test_answer_call_leaves_room_for_a_long_summary(self):
+        self.deadline("12 December")
+        self.llm.options = []
+        self.ask("Summarise my week")
+        self.assertEqual(self.llm.options[-1]["max_tokens"], 1500)
 
     def test_model_says_unknown(self):
         self.chat("My locker number is 214.", fact("214", "locker_number", "214"))
@@ -346,9 +353,10 @@ class RecallTest(RecallCase):
                     "claims": [{"text": text, "cite": ids, **extra}]}
         return reply
 
-    def test_wrong_value_with_a_real_citation_abstains(self):
+    def test_wrong_value_with_a_real_citation_never_reaches_the_answer(self):
         self.chat("My locker number is 214.", fact("214", "locker_number", "214"))
-        self.assert_unknown(self.ask("locker number?", cite("214", answer="It is 999.")))
+        out = self.ask("locker number?", cite("214", answer="It is 999."))
+        self.assertNotIn("999", out["answer"])
 
     def test_wrong_date_time_or_name_abstains(self):
         self.dentist()
@@ -363,12 +371,21 @@ class RecallTest(RecallCase):
         text = "Your Dentist visit is on Thursday, 5th November 2026 at 5 pm."
         self.assertEqual(self.ask("When is the dentist?", self.claim(text))["answer"], text)
 
+    def test_unsupported_answer_text_is_replaced_by_its_checked_claims(self):
+        self.chat("My locker number is 214.", fact("214", "locker_number", "214"))
+        claims = [{"text": "Your locker is 214", "cite": ["L1"]},
+                  {"text": "The number is 214.", "cite": ["L1"]}]
+        out = self.ask("locker?", {"known": True, "claims": claims,
+                                   "answer": "Your locker is 214, code 999."})
+        self.assertEqual(out["answer"], "Your locker is 214. The number is 214.")
+        self.assertEqual([e["message_id"] for e in out["evidence"]], ["m001"])
+        self.assertIn("Answer replaced by its checked claims", out["trace"])
+
     def test_one_bad_claim_or_a_hidden_value_abstains(self):
         self.chat("My locker number is 214.", fact("214", "locker_number", "214"))
         good = {"text": "Your locker is 214.", "cite": ["L1"]}
         for answer, claims in (
                 ("Your locker is 214.", [good, {"text": "Also 999.", "cite": ["L1"]}]),
-                ("Your locker is 214, code 999.", [good]),
                 ("Your locker is 214.", [{"text": "Your locker is 214.", "cite": []}]),
                 ("Your locker is 214.", [])):
             self.assert_unknown(self.ask(

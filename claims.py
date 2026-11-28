@@ -111,8 +111,12 @@ def _inputs_hold(inputs: list[str], source: str, today: str) -> bool:
 
 
 def supported(answer: str, claims, lines: list[dict], asked: str,
-              entity_names: list[str]) -> list[dict] | str:
-    """The cited lines if every claim holds up, otherwise why not."""
+              entity_names: list[str]) -> tuple[list[dict], str] | str:
+    """(cited lines, text to give) if every claim holds up, otherwise why not.
+
+    The text is the answer itself, or the claims joined together when the answer says
+    something that no claim supports.
+    """
     if not isinstance(claims, list) or not claims:
         return "The answer made no cited claim"
     known = {_stem(w) for name in entity_names for w in WORD.findall(name)} - PLAIN
@@ -154,5 +158,10 @@ def supported(answer: str, claims, lines: list[dict], asked: str,
     source = " ".join(line["text"].split(" | ", 1)[1] for line in used)
     bad_values, bad_names = check(answer, source)
     if bad_values - worked_out or bad_names:
-        return "The answer states something its claims do not support"
-    return used
+        answer = " ".join(_sentence(claim["text"]) for claim in claims)
+    return used, answer
+
+
+def _sentence(text: str) -> str:
+    text = text.strip()
+    return text if text.endswith((".", "!", "?")) else f"{text}."

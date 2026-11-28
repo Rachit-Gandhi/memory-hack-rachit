@@ -13,11 +13,15 @@ from act import (
     billable_text,
     build_instruction,
     fit_messages,
+    input_limit,
     parse_choice,
+    running_low,
     stop_reply,
     tools_for,
+    with_countdown,
     world_error,
     write_prerequisites,
+    write_schemas,
 )
 
 
@@ -163,6 +167,89 @@ class FitTests(unittest.TestCase):
         tools = [{"type": "function", "function": {"name": "x", "description": "word " * 400}}]
         fitted = fit_messages([self.result("a", self.items("a", 5))], tools, 900)
         self.assertLessEqual(self.size(fitted, tools), 900)
+
+
+class CountdownTests(unittest.TestCase):
+    @staticmethod
+    def messages(content="Base rules.", role="system"):
+        return [{"role": role, "content": content}, {"role": "user", "content": "job"},
+                {"role": "assistant", "tool_calls": [{"id": "c1"}]},
+                {"role": "tool", "tool_call_id": "c1", "content": "{}"}]
+
+    def line(self, call):
+        return with_countdown(self.messages(), call)[0]["content"].removeprefix("Base rules.")
+
+    def test_every_agent_call_says_how_many_calls_remain_including_this_one(self):
+        self.assertEqual(self.line(1), "\n\nModel calls remaining, including this one: 11.")
+        self.assertEqual(self.line(7), "\n\nModel calls remaining, including this one: 5.")
+
+    def test_from_the_eighth_call_it_says_to_stop_reading_and_act(self):
+        for call, left in ((8, 4), (11, 1)):
+            self.assertEqual(
+                self.line(call),
+                f"\n\nModel calls remaining, including this one: {left}. Stop reading now: "
+                "make the writes the job needs with what you have, then reply. The rules above "
+                "still apply: do not make any change that is unsafe or ambiguous.")
+
+    def test_the_callers_messages_are_not_changed_and_order_is_kept(self):
+        original = self.messages()
+        sent = with_countdown(original, 8)
+        self.assertEqual(original, self.messages())
+        self.assertEqual(sent[1:], original[1:])
+
+    def test_list_content_and_the_developer_role_are_handled(self):
+        parts = [{"type": "text", "text": "Base rules."}]
+        original = self.messages(list(parts), "developer")
+        sent = with_countdown(original, 2)
+        self.assertEqual(original[0]["content"], parts)
+        self.assertEqual(sent[0]["content"][0], parts[0])
+        self.assertEqual(sent[0]["content"][1]["type"], "text")
+        self.assertIn("including this one: 10.", billable_text({"messages": sent}))
+
+    def test_the_line_counts_towards_the_input_cap(self):
+        messages = self.messages()
+        limit = approx_tokens(billable_text({"messages": messages, "tools": None}))
+        fitted = fit_messages(with_countdown(messages, 8), None, limit)
+        self.assertIn("removed to fit", fitted[-1]["content"])
+
+
+class RunningLowTests(unittest.TestCase):
+    """Near the end of a job, code offers write tools only."""
+
+    def test_low_from_the_eighth_agent_call(self):
+        self.assertFalse(running_low(7, 0))
+        self.assertTrue(running_low(8, 0))
+
+    def test_low_when_fewer_than_three_full_requests_of_tokens_remain(self):
+        self.assertFalse(running_low(2, MAX_TOTAL_TOKENS - 3 * MAX_INPUT_TOKENS))
+        self.assertTrue(running_low(2, MAX_TOTAL_TOKENS - 3 * MAX_INPUT_TOKENS + 1))
+
+    def test_low_requests_are_smaller_so_a_write_and_a_reply_both_fit(self):
+        self.assertEqual(input_limit(False, 0), MAX_INPUT_TOKENS - 100)
+        spent = 42_000
+        first = input_limit(True, spent)
+        second = input_limit(True, spent + first)
+        self.assertLessEqual(spent + first + second, MAX_TOTAL_TOKENS)
+        self.assertGreaterEqual(second, 3_000)
+
+    def test_only_write_schemas_are_kept(self):
+        tools = [{"type": "function", "function": {"name": name}} for name in
+                 ("slack_read_messages", "slack_send_message", "contacts_lookup")]
+        self.assertEqual([t["function"]["name"] for t in write_schemas(tools)],
+                         ["slack_send_message"])
+
+    def test_reads_are_refused_once_low_even_if_asked_for(self):
+        state = RunState({"slack_read_messages", "slack_send_message"}, 0.0, "http://world")
+        self.assertIsNone(state.refusal("slack_read_messages"))
+        state.writes_only = True
+        self.assertIn("make the writes", state.refusal("slack_read_messages"))
+        state.reads_succeeded.add("slack_read_messages")
+        self.assertIsNone(state.refusal("slack_send_message"))
+        self.assertIn("scope", state.refusal("email_send"))
+
+    def test_the_countdown_says_to_stop_when_tokens_run_low(self):
+        messages = [{"role": "system", "content": "Base."}]
+        self.assertIn("Stop reading now", with_countdown(messages, 3, True)[0]["content"])
 
 
 class InstructionTests(unittest.TestCase):
