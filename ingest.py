@@ -118,7 +118,10 @@ def _write_fact(writer: Writer, result, item: dict, sender: str | None) -> None:
         asserted_by = writer.ensure_user()
     elif sender:
         asserted_by = writer.resolve(sender)[0]
-    trusted = role == "user" or bool(asserted_by and writer.may_change(subject, asserted_by))
+    # A colleague's own words saying a value changed are enough; pasted text never is.
+    colleague = item["change"] and not item["quoted"] and writer.from_colleague()
+    trusted = role == "user" or bool(
+        asserted_by and (colleague or writer.may_change(subject, asserted_by)))
     slot = None
     target = store.get_proposition(result.fact_refs.get(item["replaces"], ""))
     if target and (target["subject"], target["predicate"]) == (subject, predicate):

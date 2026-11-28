@@ -283,6 +283,23 @@ class IngestTest(unittest.TestCase):
             {"part": "[turns.0 | user]", "quote": "Forget the job offer."}]})
         self.assertEqual(self.forgets(), [("m001",)])
 
+    def test_author_label_alone_finds_the_part_holding_the_quote(self):
+        self.inbound("@x", "The release moves to Nov 24.", {"facts": [
+            fact("moves to Nov 24", "deadline", "24", "release", "other @x")]})
+        self.assertEqual([r["part"] for r in self.rows()], ["data.text"])
+
+    def test_author_label_matching_two_text_fields_is_dropped(self):
+        reply = {"facts": [fact("Nov 24", "deadline", "24", "release", "other @x")]}
+        self.send({"type": "event", "source": "inbound", "op": "add_email",
+                   "data": {"id": "e", "from": "@x", "subject": "Nov 24",
+                            "body": "Nov 24", "description": "Nov 24"}}, reply, reply)
+        self.assertEqual(self.rows(), [])
+
+    def test_author_label_cannot_reach_the_assistant(self):
+        wrong = {"facts": [fact("Noted", "mood", "ok", part="assistant")]}
+        self.chat("ok", wrong, wrong)
+        self.assertEqual(self.rows(), [])
+
     def test_label_does_not_let_the_assistant_be_cited(self):
         wrong = {"facts": [fact("Noted", "mood", "ok", part="turns.1 | assistant")]}
         self.chat("ok", wrong, wrong)

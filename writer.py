@@ -22,6 +22,11 @@ _DATE = re.compile(r"(\d{4})(?:-(\d\d)(?:-(\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d)(?
                    r"(Z|[+-]\d\d:?\d\d)?)?)?)?")
 
 
+# Sharing one of these domains does not make two people colleagues.
+PUBLIC_MAIL = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com",
+               "yahoo.com", "icloud.com", "proton.me", "protonmail.com"}
+
+
 class Rejected(ValueError):
     """The claim breaks a rule and must not be stored."""
 
@@ -137,6 +142,22 @@ class Writer:
         named = [self.store.get_entity(i) for i in self.lookup(name[1:])]
         return (len(named) == 1 and not named[0]["handles"]
                 and self.store.is_trusted(entity_id, named[0]["id"]))
+
+    def from_colleague(self) -> bool:
+        """Is this a work-chat message from an @handle, or mail from the user's domain?"""
+        sender, op = self.sender_name(), self.message["op"]
+        if self.message["source"] != "inbound" or not sender:
+            return False
+        if op == "add_message":
+            return sender.startswith("@")
+        folder = self.parts.get("data.folder", {}).get("text", "inbox")
+        if op != "add_email" or folder != "inbox" or sender.startswith("@"):
+            return False
+        user = self.store.get_entity(USER)
+        own = {h.rpartition("@")[2].casefold() for h in (user["handles"] if user else [])
+               if h.find("@") > 0}
+        domain = sender.rpartition("@")[2].strip(" >").casefold()
+        return "@" in sender and domain in own - PUBLIC_MAIL
 
     def sender_name(self) -> str | None:
         for part in ("data.from", "data.author", "data.by"):

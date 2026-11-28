@@ -8,11 +8,14 @@ Known gaps in the memory service, as of 28 Nov 2026. `/act` is being built separ
 |---|---|---|---|---|
 | Pass 5 before the real-model fixes | 75.2 | 16 | 3 | 1 |
 | `44a2c91` | 80.8 | 17 | 2 | 1 |
+| `645b8da` | 73.0 | 15 (+1 partial) | 3 | 1 |
 
-In the `44a2c91` run, forgetting the job offer also deleted unrelated facts, which caused
-both wrong answers. The fixes for that, and the other decisions made after the run
-(item slots, the number check, reporter trust, the forget flag), are **only covered by
-unit tests**. Rerun the practice persona before relying on them.
+On `645b8da`: forgetting passed all made-up probes (5 of 5 wordings, 3 of 3 non-requests,
+older value restored 3 of 3) and removed only the job-offer messages on the persona. The
+lost points were the weekly summary cut off at 1,000 output tokens, two episode questions
+blocked by the claim check, and one answer the model declined.
+
+In the `44a2c91` run, forgetting the job offer also deleted unrelated facts; fixed since.
 
 ## Deleting and forgetting (highest risk)
 
@@ -35,8 +38,14 @@ unit tests**. Rerun the practice persona before relying on them.
 - **Reporter trust is narrow.** Only whoever first set the current value may change it. If
   the user recorded it before the real owner did, the owner's change stays unconfirmed.
   If a "forget what X said" removes the first statement, the next repeater counts as first.
-- **To evaluate in the next traces: first-stater trust.** Does the harness favour letting
-  the first stater change a value without a rights transfer, or keeping it unconfirmed?
+- **Colleague changes apply (not yet run on the real model).** An explicit change from an
+  `@handle` in Slack, or from the user's email domain, overwrites a value, even the
+  user's own. Preferences, routines about the user and standing instructions stay
+  protected; quoted text never applies. Check in the next traces.
+- **What can poison it:** a bot or outsider with an `@handle`, a spoofed sender address, or
+  pasted text the model does not mark as quoted. The model alone decides what is a
+  change and what is quoted. The replaced value is kept as history.
+- **Public mail domains** are excluded by a short fixed list.
 - **A rights transfer is forward-looking.** An earlier unconfirmed change from someone who
   was not the first stater stays unconfirmed after the transfer.
 - **Name to handle matching is exact.** Rights given to "Nikhil" cover `@nikhil`, not
@@ -56,6 +65,14 @@ unit tests**. Rerun the practice persona before relying on them.
   event, which then stays unmarked.
 
 ## Recall and answers
+
+- **A correction can lose its date.** "The flight is at 8 pm" replaced "6 pm on Friday" and
+  was dated today.
+- **Completions can leave the task open.** A `completed` fact does not replace the `task`
+  fact; only the later-wins prompt rule covers it.
+- **The weekly summary can exceed 1,000 output tokens** and is then unreadable.
+- **Derived answers are often blocked** ("next episode is 6", a total of episodes) when the
+  model does not mark the number as computed.
 
 - **Claim checks cover numbers, times, dates and names only.** A wrong word ("coffee" for
   "tea") passes, as does an unknown name that starts a sentence. A message's sent time

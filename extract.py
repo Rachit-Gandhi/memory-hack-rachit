@@ -32,7 +32,7 @@ Reply with JSON only:
 {"forget_request":false,
 "facts":[{"part":"","quote":"","subject":"","predicate":"","object":{"value":""},
 "certainty":"stated|tentative|hypothetical","valid_from":null,"valid_to":null,
-"event_start":null,"event_end":null,"mentions":[],"replaces":null,"quoted":false}],
+"event_start":null,"event_end":null,"mentions":[],"replaces":null,"change":false,"quoted":false}],
 "forget":[{"part":"","quote":""}],
 "trust":[{"part":"","quote":"","person":"","about":""}]}
 Rules:
@@ -58,6 +58,8 @@ Rules:
 - replaces: answer for every fact. If it moves, cancels, completes or corrects a
   candidate fact ("moved to Friday", "that's off", "done", "actually 7 pm"), give that
   fact's id (F3), even when your predicate or subject differs; else null.
+- change: true only if the words say a value moved or changed ("moves to", "rescheduled",
+  "is now"), not for a plain statement.
 - quoted: true if the words are pasted, forwarded or someone else's.
 - forget: quote each such request, only if forget_request is true. Do not also make a fact.
 - trust: only when the user says who decides or is the authority on something, or
@@ -240,6 +242,21 @@ class Result:
         self.answered, self.flagged = False, False
 
 
+def part_named(parts: dict, name: str, quote) -> str | None:
+    """The part the model meant. It may echo the label '[data.text | other @x]' whole,
+    or only its author half, which counts if one text part with that label has the quote.
+    """
+    head = name.split("|")[0].strip(" []")
+    if head in parts:
+        return head
+    label = name.split("|")[-1].strip(" []")
+    found = [n for n, p in parts.items()
+             if label == f"{p['author_role']} {p['author'] or ''}".strip()
+             and find_quote(p["text"], quote)]
+    found = [n for n in found if FREE_TEXT.intersection(n.split("."))] or found
+    return found[0] if len(found) == 1 else None
+
+
 def check(data: dict, message: dict, result: Result, missing: dict) -> None:
     """Sort one reply into accepted items; collect those whose quote was not found."""
     parts = {p["part"]: p for p in message["parts"]}
@@ -255,11 +272,13 @@ def check(data: dict, message: dict, result: Result, missing: dict) -> None:
         for item in items(data, key):
             name = item.get("part")
             if isinstance(name, str):
-                # The model may echo the whole label: '[turns.0 | user]'.
-                name = name.split("|")[0].strip(" []")
+                name = part_named(parts, name, item.get("quote")) or name
                 item = {**item, "part": name}
             part = parts.get(name) if isinstance(name, str) else None
-            if part is None or part["author_role"] == "assistant":
+            if part is None:
+                print(f"Rejected {key} item: unknown part {name!r}", flush=True)
+                continue
+            if part["author_role"] == "assistant":
                 continue
             quoted = bool(item.get("quoted"))
             if key != "facts" and (part["author_role"] != "user" or quoted):
@@ -268,7 +287,7 @@ def check(data: dict, message: dict, result: Result, missing: dict) -> None:
             if span is None:
                 missing.setdefault(key, []).append(item)
                 continue
-            entry = {"part": name, "span": span,
+            entry = {"part": name, "span": span, "quoted": quoted,
                      "role": "other" if quoted else part["author_role"]}
             if key == "facts":
                 try:
@@ -311,7 +330,8 @@ def _fact(item: dict, offset: str) -> dict:
     replaces = item.get("replaces")
     return {"subject": subject, "predicate": predicate, "object": obj,
             "certainty": item["certainty"], "times": times, "mentions": mentions,
-            "replaces": replaces if isinstance(replaces, str) else None}
+            "replaces": replaces if isinstance(replaces, str) else None,
+            "change": item.get("change") is True}
 
 
 def extract(store: Store, llm, message: dict) -> Result:
