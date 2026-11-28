@@ -10,7 +10,12 @@ from store import UTC_FORMAT, Store, canonical_json, offset_zone
 USER = "user"
 SELF_NAMES = {"user", "me", "i", "myself", "the user"}
 MULTI_VALUED = {"allergy", "preference", "dislike", "standing_instruction", "attendee",
-                "trusted_source"}
+                "trusted_source",
+                # Categories and catch-alls: each value is its own item.
+                "activity", "plan", "task", "travel", "relationship", "notice", "event",
+                "other"}
+# About the user these hold many unrelated things at once; about a named thing, one.
+USER_ITEMS = {"deadline", "status", "schedule", "owner"}
 TIME_FIELDS = ("valid_from", "valid_to", "event_start", "event_end")
 _DATE = re.compile(r"(\d{4})(?:-(\d\d)(?:-(\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d)(?:\.\d+)?)?"
                    r"(Z|[+-]\d\d:?\d\d)?)?)?)?")
@@ -130,7 +135,7 @@ class Writer:
             certainty = "tentative"
         if slot is None:
             slot = ""
-            if predicate in MULTI_VALUED:
+            if predicate in MULTI_VALUED or (subject == USER and predicate in USER_ITEMS):
                 slot = normalise(obj.get("value", obj))
             elif predicate == "routine_exception":
                 slot = (times.get("event_start") or "")[:10]
@@ -138,6 +143,11 @@ class Writer:
         versioned = [r for r in rows if r["version"] is not None and r["status"] != "retracted"]
         current = max(versioned, key=lambda r: r["version"], default=None)
         status, version, challenged, replacing = "active", None, None, False
+        # Whoever stated the current value may change it.
+        if current and asserted_by:
+            trusted = trusted or any(
+                r["asserted_by"] == asserted_by and r["version"] == current["version"]
+                for r in versioned)
         if certainty == "stated":
             next_version = max((r["version"] or 0 for r in rows), default=0) + 1
             if current is None:

@@ -4,6 +4,7 @@ The message's second model call picks the target from facts and old text that co
 searched. If it fails or picks nothing, code over-deletes by the request's own words.
 Targets are held only while this runs. forget_records keeps no content.
 
+- A request naming a number or time ('7 pm') may only remove facts and text holding it.
 - scope 'value' (default): every row with that value, old ones too; a different older
   value is in force again. 'all': the fact's whole history. 'source': that source only.
 - Text is masked clause by clause with same-length filler, so other offsets stay valid.
@@ -14,6 +15,7 @@ import json
 import re
 import traceback
 
+from claims import values
 from extract import PER_CALL, TIMEOUT, TOTAL, clip, estimate, find_quote, parse, tokens
 from store import Store, offset_zone, parse_utc
 from textutil import STOPWORDS, clauses, has_word, search_words
@@ -70,12 +72,26 @@ def run(store: Store, llm, message: dict, requests: list[dict], calls: int,
     if calls < 2:
         picked = _ask(llm, memory, " ".join(asked), words, min(PER_CALL, TOTAL - spent))
     with store.transaction():
-        plan = _Plan(memory)
+        plan = _Plan(memory, _named_numbers(memory, " ".join(asked)))
         if picked:
             plan.take(picked)
         if not (plan.facts or plan.spans):
             plan.over_delete(words, message["id"])
         plan.apply(message, requests, words)
+
+
+def _holds(text: str, wanted: set) -> bool:
+    return wanted <= values(text, source=True)
+
+
+def _named_numbers(memory, request: str) -> set:
+    """The numbers and times the request names, if anything stored holds them."""
+    wanted = {v for v in values(request) if v[0] in ("number", "time")}
+    stored = [memory.about(row) for row in memory.facts]
+    stored += [part["text"][start:end] for key, part in memory.parts.items()
+               for start, end in clauses(part["text"])
+               if not memory.in_request(key, start, end)]
+    return wanted if wanted and any(_holds(text, wanted) for text in stored) else set()
 
 
 class _Memory:
@@ -169,14 +185,18 @@ def _list(value) -> list:
 class _Plan:
     """What will be removed: fact rows, and spans of stored text."""
 
-    def __init__(self, memory: _Memory) -> None:
+    def __init__(self, memory: _Memory, numbers: set) -> None:
         self.memory = memory
+        self.numbers = numbers
         self.facts: dict[str, dict] = {}
         self.spans: dict[tuple, set] = {}
         self.terms: set[str] = set()
         self.scope = "value"
 
     # Choosing
+
+    def allows(self, text: str) -> bool:
+        return not self.numbers or _holds(text, self.numbers)
 
     def mask(self, key: tuple, start: int, end: int) -> None:
         """Mask every clause the span touches."""
@@ -199,7 +219,8 @@ class _Plan:
         for other in self.memory.facts:
             if (other["subject"], other["predicate"], other["slot"]) == slot and (
                     self.scope == "all"
-                    or normalise(other["object"]) == normalise(row["object"])):
+                    or normalise(other["object"]) == normalise(row["object"])) \
+                    and self.allows(self.memory.about(other)):
                 self.drop(other)
 
     def take(self, picked: tuple) -> None:
@@ -208,7 +229,8 @@ class _Plan:
             self.scope = reply["scope"]
         chosen = []
         for ref in _list(reply.get("facts")):
-            if isinstance(ref, str) and ref in fact_ids:
+            if isinstance(ref, str) and ref in fact_ids and self.allows(
+                    self.memory.about(fact_ids[ref])):
                 row = fact_ids[ref]
                 chosen.append(self.memory.about(row))
                 self.drop(row)
@@ -216,7 +238,9 @@ class _Plan:
             ref = item.get("id") if isinstance(item, dict) else None
             if not isinstance(ref, str) or ref not in text_ids:
                 continue
-            key = text_ids[ref][0]
+            key, piece = text_ids[ref]
+            if not self.allows(piece):
+                continue
             span = find_quote(self.memory.parts[key]["text"], item.get("quote"))
             if span is None:
                 # The target cannot be isolated: remove the whole part.
@@ -240,11 +264,13 @@ class _Plan:
         """No usable choice: remove everything sharing the request's words."""
         if words:
             for row in self.memory.facts:
-                if has_word(self.memory.about(row), words):
+                about = self.memory.about(row)
+                if has_word(about, words) and self.allows(about):
                     self.drop(row)
             for key, part in self.memory.parts.items():
                 for start, end in clauses(part["text"]):
-                    if has_word(part["text"][start:end], words):
+                    piece = part["text"][start:end]
+                    if has_word(piece, words) and self.allows(piece):
                         self.mask(key, start, end)
             return
         # 'Forget that': the last thing the user said before this.
@@ -267,11 +293,13 @@ class _Plan:
                 return all(has_word(text, [word]) for word in words)
 
             for row in self.memory.facts:
-                if all_of(self.memory.about(row)):
+                about = self.memory.about(row)
+                if all_of(about) and self.allows(about):
                     self.drop(row)
             for key, part in self.memory.parts.items():
                 for start, end in clauses(part["text"]):
-                    if all_of(part["text"][start:end]):
+                    piece = part["text"][start:end]
+                    if all_of(piece) and self.allows(piece):
                         self.mask(key, start, end)
         mentions = self.memory.store.all_mentions()
         for entity_id in {m["entity_id"] for m in mentions
