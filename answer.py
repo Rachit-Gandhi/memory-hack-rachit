@@ -38,6 +38,8 @@ confirmed. text = words from a message. (cancelled) = it is off.
 Rules:
 - Use only these lines. Call the user "you".
 - Never present past, cancelled, tentative, hypothetical or unconfirmed things as current.
+- If two current lines describe the same thing differently, the one said later is true
+  now; report it, and mention the earlier one only as changed.
 - Mention relevant changes, unconfirmed updates and who sent them, and anything related
   that is important or still to do.
 - Do not give another person's fact as the user's.

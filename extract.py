@@ -10,6 +10,7 @@ import traceback
 from datetime import timedelta
 
 from store import Store, offset_zone, parse_utc
+from textutil import has_word, search_words
 from writer import TIME_FIELDS, USER, Rejected, widen
 
 # The gateway allows 8,000 per call and 10,000 per message; keep a margin.
@@ -54,10 +55,13 @@ Rules:
   "Friday" using the calendar given. event_* is when the thing happens; valid_* is when the
   fact is true.
 - A cancellation is a status fact with value "cancelled".
-- replaces: candidate fact id (F3) that this fact changes, else null.
+- replaces: answer for every fact. If it moves, cancels, completes or corrects a
+  candidate fact ("moved to Friday", "that's off", "done", "actually 7 pm"), give that
+  fact's id (F3), even when your predicate or subject differs; else null.
 - quoted: true if the words are pasted, forwarded or someone else's.
 - forget: quote each such request, only if forget_request is true. Do not also make a fact.
-- trust: only when the user says who decides or is the authority on something.
+- trust: only when the user says who decides or is the authority on something, or
+  hands someone the right to change it.
 - Skip small talk. If there is nothing worth keeping, return empty lists."""
 
 
@@ -112,10 +116,18 @@ def named_in(entity: dict, text: str) -> bool:
     return False
 
 
+def _shared(row: dict, words: list[str]) -> int:
+    """How many of the message's words a fact uses."""
+    value = json.dumps(row["object"], ensure_ascii=False)
+    text = f"{row['predicate'].replace('_', ' ')} {value}"
+    return sum(has_word(text, [word]) for word in words)
+
+
 def candidates(store: Store, message: dict) -> tuple[str, dict, dict]:
     """Known entities and facts to reuse: (text, entity refs, fact refs)."""
     text = " ".join(p["text"] for p in message["parts"]).casefold()
     entities = {e["id"]: e for e in store.all_entities()}
+    words = search_words(text)
 
     chosen = [i for i, e in entities.items() if i != USER and named_in(e, text)]
     chosen = [USER] * (USER in entities) + chosen + store.recent_subjects(10)
@@ -132,8 +144,10 @@ def candidates(store: Store, message: dict) -> tuple[str, dict, dict]:
         room = min(ENTITY_CAP, CANDIDATE_CAP - used)
         if cost > room:
             continue
-        # Newest first, as many as fit.
-        for row in reversed(store.current_claims(entity_id)):
+        # Facts sharing words with the message first, then newest, as many as fit.
+        claims = sorted(reversed(store.current_claims(entity_id)),
+                        key=lambda row: -_shared(row, words))
+        for row in claims:
             if row["predicate"] == "trusted_source":
                 continue
             fact_ref = f"F{len(fact_refs) + len(facts) + 1}"

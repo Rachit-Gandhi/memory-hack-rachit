@@ -75,10 +75,36 @@ class ReporterTest(Case):
         self.inbound(sender, f"Deadline is {day}.", fact(
             f"Deadline is {day}", "deadline", day, "recon migration", "data.text"))
 
-    def test_whoever_stated_the_current_value_may_change_it(self):
+    def test_the_first_to_state_the_current_value_may_change_it(self):
         self.said("@nikhil", "Nov 20")
         self.said("@nikhil", "Nov 24")
         self.assertEqual(self.state("deadline"), [("Nov 20", 1), ("Nov 24", 2)])
+
+    def test_repeating_a_value_gives_no_right_to_change_it(self):
+        self.said("@nikhil", "Nov 20")
+        self.said("@eve", "Nov 20")
+        self.said("@eve", "Dec 30")
+        self.assertEqual(self.state("deadline"),
+                         [("Nov 20", 1), ("Nov 20", 1), ("Dec 30", None)])
+
+    def test_a_value_the_user_stated_first_cannot_be_taken_over(self):
+        self.deadline("Nov 20")
+        self.said("@eve", "Nov 20")
+        self.said("@eve", "Dec 30")
+        self.assertEqual(self.state("deadline")[-1], ("Dec 30", None))
+
+    def test_a_proposal_the_user_confirmed_belongs_to_the_user(self):
+        self.said("@nikhil", "Nov 20")
+        self.said("@eve", "Nov 24")
+        self.deadline("Nov 24")
+        self.said("@eve", "Dec 30")
+        self.assertEqual(self.state("deadline")[-1], ("Dec 30", None))
+
+    def test_the_first_stater_of_a_new_value_may_change_it_again(self):
+        self.said("@nikhil", "Nov 20")
+        self.said("@nikhil", "Nov 24")
+        self.said("@nikhil", "Nov 28")
+        self.assertEqual(self.state("deadline")[-1], ("Nov 28", 3))
 
     def test_someone_who_never_stated_it_stays_unconfirmed(self):
         self.said("@nikhil", "Nov 20")
@@ -130,3 +156,58 @@ class ForgetFlagTest(Case):
                "facts": [fact("nowhere", "mood", "ok")]}
         self.say_it("Delete the job offer draft in the doc.", bad, {"facts": []})
         self.assertTrue(self.stored("Zentrix"))
+
+
+class TransferTest(Case):
+    def grant(self, person):
+        self.send({"type": "chat", "turns": [
+            {"role": "user", "content": f"{person} decides that deadline."}]},
+            {"forget_request": False, "trust": [{
+                "part": "turns.0", "quote": f"{person} decides", "person": person,
+                "about": "recon migration"}]})
+
+    def change(self, sender):
+        self.inbound(sender, "Moves to Nov 24.", fact(
+            "Nov 24", "deadline", "Nov 24", "recon migration", "data.text"))
+        return self.state("deadline")[-1]
+
+    def test_rights_given_by_name_apply_to_the_matching_handle(self):
+        self.deadline("Nov 20")
+        self.grant("Nikhil")
+        self.assertEqual(self.change("@nikhil"), ("Nov 24", 2))
+
+    def test_rights_do_not_reach_a_similar_handle(self):
+        self.deadline("Nov 20")
+        self.grant("Kavya")
+        self.assertEqual(self.change("@kavya.m"), ("Nov 24", None))
+
+    def test_the_model_is_told_that_handing_over_rights_is_trust(self):
+        self.chat("Hello there.")
+        self.assertIn("hands someone", self.llm.calls[0][0]["content"])
+
+
+class ReplacementTest(Case):
+    def test_every_fact_must_say_what_it_replaces(self):
+        self.chat("Hello there.")
+        prompt = " ".join(self.llm.calls[0][0]["content"].split())
+        self.assertIn("answer for every fact", prompt)
+        self.assertIn("moves, cancels, completes or corrects", prompt)
+
+    def test_an_old_fact_the_message_talks_about_is_shown_first(self):
+        self.chat("I must collect the passport.",
+                  fact("collect the passport", "task", "collect the passport"))
+        for number in range(60):
+            self.chat(f"Chore {number}: " + "tidy the shelf " * 4,
+                      fact(f"Chore {number}", "task",
+                           f"chore {number} " + "tidy the shelf " * 4))
+        self.llm.calls = []
+        self.chat("The passport is done.")
+        shown = self.llm.calls[0][-1]["content"]
+        self.assertIn("collect the passport", shown)
+        self.assertLess(shown.index("collect the passport"), shown.index("chore 59"))
+
+    def test_the_answer_call_prefers_what_was_said_later(self):
+        self.chat("My locker number is 214.", fact("214", "locker_number", "214"))
+        self.ask("locker number?")
+        prompt = " ".join(self.llm.calls[-1][0]["content"].split())
+        self.assertIn("said later", prompt)

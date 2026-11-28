@@ -32,11 +32,24 @@ unit tests**. Rerun the practice persona before relying on them.
 
 ## Trust and versions
 
-- **Reporter trust can be gamed.** Anyone who has stated the current value may change it, so
-  a sender can repeat a value and then replace it, even one the user stated first.
+- **Reporter trust is narrow.** Only whoever first set the current value may change it. If
+  the user recorded it before the real owner did, the owner's change stays unconfirmed.
+  If a "forget what X said" removes the first statement, the next repeater counts as first.
+- **To evaluate in the next traces: first-stater trust.** Does the harness favour letting
+  the first stater change a value without a rights transfer, or keeping it unconfirmed?
+- **A rights transfer is forward-looking.** An earlier unconfirmed change from someone who
+  was not the first stater stays unconfirmed after the transfer.
+- **Name to handle matching is exact.** Rights given to "Nikhil" cover `@nikhil`, not
+  `@nikhil.k` or an email address without a contact record.
 - **Item slots accumulate.** Categories, and the user's own deadline, status, schedule and
   owner facts, no longer replace each other unless the model names the fact it changes.
-  Old and new values can both read as current.
+  Old and new values can both read as current. Mitigations to check in the next traces:
+  every fact answers `replaces`; the extractor is shown facts sharing words with the
+  message first; the answer prompt prefers what was said later.
+- **`replaces` across subjects or predicates is ignored.** For example a move filed under an
+  event does not replace the same appointment filed under the user. Honouring it was
+  deferred because a wrong pick would hide an unrelated fact.
+- **`/act` needs the later-wins rule too** for the same duplicate lines.
 - **One thing, several names.** "reconciliation migration" and a longer name for it become
   separate entities, so changes and conflicts between them are not linked.
 - **Cancellations from chat** can be filed under a person or a new entity instead of the

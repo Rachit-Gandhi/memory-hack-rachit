@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import calendar
+import json
 import re
 from datetime import UTC, datetime
 
@@ -67,6 +68,12 @@ def is_protected(predicate: str, subject: str) -> bool:
                                 or predicate.startswith("routine_"))
 
 
+def _first_stater(rows: list[dict], version: int) -> str | None:
+    """Who set this version: its oldest row that was not an unconfirmed challenge."""
+    return next((r["asserted_by"] for r in rows if r["version"] == version
+                 and "challenge" not in json.loads(r["provenance"])), None)
+
+
 class Writer:
     def __init__(self, store: Store, message: dict) -> None:
         self.store = store
@@ -115,6 +122,22 @@ class Writer:
             return bare[0], [m for m in matches if m != bare[0]]
         return self.store.add_entity(name, "person", handles=handle), matches
 
+    def may_change(self, entity_id: str, person_id: str) -> bool:
+        """Has the user, or the record, given this sender the right to change it?
+
+        Rights given to 'Nikhil' also cover '@nikhil' when that name has no other handle.
+        A longer handle such as '@nikhil.k' does not match.
+        """
+        if self.store.is_trusted(entity_id, person_id):
+            return True
+        person = self.store.get_entity(person_id)
+        name = person["canonical_name"] if person else ""
+        if not name.startswith("@"):
+            return False
+        named = [self.store.get_entity(i) for i in self.lookup(name[1:])]
+        return (len(named) == 1 and not named[0]["handles"]
+                and self.store.is_trusted(entity_id, named[0]["id"]))
+
     def sender_name(self) -> str | None:
         for part in ("data.from", "data.author", "data.by"):
             if part in self.parts:
@@ -143,11 +166,9 @@ class Writer:
         versioned = [r for r in rows if r["version"] is not None and r["status"] != "retracted"]
         current = max(versioned, key=lambda r: r["version"], default=None)
         status, version, challenged, replacing = "active", None, None, False
-        # Whoever stated the current value may change it.
+        # Whoever first stated the current value may change it; repeating it earns nothing.
         if current and asserted_by:
-            trusted = trusted or any(
-                r["asserted_by"] == asserted_by and r["version"] == current["version"]
-                for r in versioned)
+            trusted = trusted or asserted_by == _first_stater(versioned, current["version"])
         if certainty == "stated":
             next_version = max((r["version"] or 0 for r in rows), default=0) + 1
             if current is None:
@@ -158,6 +179,8 @@ class Writer:
                 version, replacing = next_version, True
             else:
                 status, challenged = "conflicting", current["id"]
+                # Kept if confirmed later: the confirmer, not this source, set the value.
+                provenance = {**(provenance or {}), "challenge": True}
         object_type = ("schedule" if predicate == "schedule" else
                        "routine" if predicate.startswith("routine_") else "text")
         proposition_id = self.store.add_proposition(
