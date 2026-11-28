@@ -1,6 +1,6 @@
 # Tech debt
 
-Known gaps in the memory service, as of 28 Nov 2026. `/act` is being built separately.
+Known gaps in the memory service, as of 28 Nov 2026.
 
 ## Real-model results so far (persona A, questions only, LLM judge, one run each)
 
@@ -58,7 +58,6 @@ In the `44a2c91` run, forgetting the job offer also deleted unrelated facts; fix
 - **`replaces` across subjects or predicates is ignored.** For example a move filed under an
   event does not replace the same appointment filed under the user. Honouring it was
   deferred because a wrong pick would hide an unrelated fact.
-- **`/act` needs the later-wins rule too** for the same duplicate lines.
 - **One thing, several names.** "reconciliation migration" and a longer name for it become
   separate entities, so changes and conflicts between them are not linked.
 - **Cancellations from chat** can be filed under a person or a new entity instead of the
@@ -87,10 +86,27 @@ In the `44a2c91` run, forgetting the job offer also deleted unrelated facts; fix
 - **Repeat variation.** The model differs between identical runs; single runs and single
   probes are weak evidence.
 
+## Actions (`/act`)
+
+- **Not run against the real model.** Checked with a scripted fake model through the real
+  gateway and mock world, also in the offline container. No dev job has been scored.
+- **The app choice is one model call** on the job text alone. A missed app cannot be added
+  later in the job; a wrong `write: true` leaves only read-before-write and the prompt.
+- **Writing jobs get every write tool of the chosen apps,** including cancel-for-everyone.
+  Only the prompt separates declining from cancelling.
+- **Read-before-write is loose.** Any successful read in the app unlocks the write; it need
+  not be the target.
+- **Memory context is small and keyword-led** (1,200 tokens, searched with the job text).
+  A standing instruction that shares no word with the job may be missing.
+- **Large tool results are not trimmed.** Twenty emails are about 1,900 tokens; a few such
+  results can pass 8,000 per call and end the job.
+- **Recipient resolution, injected text and quiet hours** rest on the prompt; code does
+  not check tool arguments.
+
 ## Unused or unverified
 
 - `derived_views` tables exist in the schema but nothing builds them.
-- `docker compose up --build` has not been run on this code; tests ran in
-  `python:3.12-slim` with no network.
+- The image builds with `docker compose` and the tests pass in it with no network;
+  `docker compose up` with the evaluation's own settings has not been run.
 - `MEMORY.md` is not written and `prompt_history/` is not exported; both are required to
   submit.
