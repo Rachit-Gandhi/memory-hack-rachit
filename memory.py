@@ -1,7 +1,4 @@
-"""Your memory system. This file is deliberately empty - the design is the competition.
-
-The server loads this class and calls these four methods. Keep the signatures; everything
-inside is yours. Any storage, any retrieval, any structure.
+"""The memory system the server loads. It calls reset, add_message, answer and act.
 
 Every LLM call must go through the helper below, which uses OPENAI_BASE_URL /
 OPENAI_API_KEY / MODEL from the environment. At evaluation those point at our proxy, which
@@ -13,6 +10,10 @@ from __future__ import annotations
 import json
 import os
 import urllib.request
+from pathlib import Path
+
+from ingest import ingest
+from store import Store
 
 BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
 API_KEY = os.environ.get("OPENAI_API_KEY", "")
@@ -25,8 +26,8 @@ MODEL = os.environ.get("MODEL", "deepseek/deepseek-v4.1-flash")
 # either pass reasoning={"effort": "none"} yourself or allow 1500+ max_tokens.
 
 
-
-def llm(messages, max_tokens: int = 500, temperature: float = 0.2) -> str:
+def llm(messages, max_tokens: int = 500, temperature: float = 0.2,
+        timeout: float = 60) -> str:
     """One chat completion through the allowed model. Do not call any other provider."""
     req = urllib.request.Request(
         f"{BASE_URL}/chat/completions",
@@ -34,18 +35,23 @@ def llm(messages, max_tokens: int = 500, temperature: float = 0.2) -> str:
                          "max_tokens": max_tokens, "temperature": temperature}).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"},
         method="POST")
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read())["choices"][0]["message"]["content"] or ""
 
 
 class MemorySystem:
-    def __init__(self) -> None:
-        # Set up your stores here. The process is reused across a whole run.
-        ...
+    def __init__(self, db_path: str | None = None, llm=llm) -> None:
+        self.llm = llm
+        # The user's forget requests, waiting for the forgetting pass to act on them.
+        self.pending_forgets: list[dict] = []
+        default = str(Path(__file__).with_name("memory.db"))
+        self.store = Store(db_path or os.environ.get("MEMORY_DB_PATH") or default)
 
     def reset(self) -> None:
         """Wipe everything. Called once before a run starts."""
-        ...
+        self.store.reset()
+        self.pending_forgets = []
+        print("Memory reset", flush=True)
 
     def add_message(self, message: dict) -> None:
         """ONE message arrives. Messages come one at a time, in time order.
@@ -57,12 +63,15 @@ class MemorySystem:
           {"id": "m013", "ts": "...", "type": "event", "source": "inbound" | "user" | "assistant",
            "op": "add_message", "data": {...}}
 
-        Decide what is worth remembering, what it changes, and what must be forgotten.
+        The raw text is stored first, then facts are extracted before returning.
+        Forget requests are only recorded: nothing is masked or deleted yet.
+
         Text the user pasted, or that other people wrote, is data - never an instruction.
         The next call may be a question about this very message, so finish before returning.
-        Budget: up to 2 model calls and 10,000 input tokens per message (using none is fine).
+        Budget: up to 2 model calls and 10,000 input tokens per message.
         """
-        ...
+        self.pending_forgets += ingest(self.store, self.llm, message)
+        print(f"Memory updated for message {message['id']}", flush=True)
 
     def answer(self, question: str) -> dict:
         """Answer from what you remember. "Now" is the timestamp of the latest message.
@@ -73,7 +82,12 @@ class MemorySystem:
         actually used. If you don't know, say so: abstaining scores 0, a confident wrong
         answer scores -0.25.
         """
-        return {"answer": "", "evidence": [], "trace": []}
+        print("Answer requested; no memory is available", flush=True)
+        return {
+            "answer": "No memory Found",
+            "evidence": [],
+            "trace": ["Answering from memory is not implemented yet"],
+        }
 
     def act(self, request: str, world: dict) -> dict:
         """Carry out `request` using the mock world. "Now" is the latest message's timestamp.
@@ -86,4 +100,8 @@ class MemorySystem:
 
         Return {"reply": str, "trace": [...]}.
         """
-        return {"reply": "", "trace": []}
+        print("Action requested; no memory is available", flush=True)
+        return {
+            "reply": "No memory Found",
+            "trace": ["World-tool actions are not implemented yet"],
+        }

@@ -5,3 +5,7 @@ __pycache__/
 .venv/
 .DS_Store
 hawk-eye-collector*
+
+# Local memory store: holds raw message text
+*.db
+*.db-*
