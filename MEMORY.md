@@ -27,6 +27,9 @@ alongside your code, and it is where your design earns its marks.
 
 ## 7. Cost
 <!-- LLM calls per message and per answer, and what you did to keep them down. -->
+Memory, including cached derived views, is updated as each message arrives, so answers are
+quicker. A view is deleted when a proposition behind it is removed or changed.
+**Revisit:** if this upkeep proves too costly, remove derived views.
 
 ## 8. Tools I coded with
 <!-- Assistants and models used (e.g. Claude Code / claude-sonnet-5-5, Codex / deepseek-v4.1-flash).
