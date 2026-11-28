@@ -54,18 +54,12 @@ No separate query-expansion call is required for the first implementation. If re
 
 ## 5. Tool scoping
 
-The initial allowlist is selected from the job intent and retrieved memory. Tool names are filtered before model exposure; do not present all 29 tools by default.
+One small model call, made before the agent starts, sees only the job text and replies with the apps to use and whether the job may write. It counts as one of the 12 calls and goes through the same budget client.
 
-| Job intent | Initial tool families |
-|---|---|
-| Schedule, move, cancel, or RSVP | `calendar_*`; `contacts_lookup` when identity is unresolved |
-| Email send or reply | `email_*`; `contacts_lookup` when recipient identity is unresolved |
-| Slack search, read, reply, or send | `slack_*`; `contacts_lookup` when needed |
-| Ticket update | `tasks_*`; add Slack/email reads only when the request requires that context |
-| Doc search, read, or comment | `docs_*` |
-| Reminder create, list, or complete | `reminders_*` |
-
-For multi-app requests, include each clearly required family before the run starts. If the necessary family cannot be determined safely, expose the smallest relevant read-only tool set first; do not expose an unrelated write tool as a guess. Tool selection is code-owned policy, not delegated to untrusted message text.
+- Code loads schemas for the chosen apps only, always with `contacts`.
+- Write tools are loaded only when the reply says plainly that the job writes. Read-before-write still applies to each of them.
+- If the reply is missing or unusable, every app is loaded read-only.
+- The choice comes from the job text alone. Message, memory and tool content never widen it.
 
 ## 6. Action behavior and safeguards
 
@@ -97,7 +91,7 @@ The action limits are:
 | Model calls per `/act` | 12 |
 | Estimated input tokens per `/act` | 60,000 |
 | Estimated input tokens per completion | 8,000 |
-| Wall time per `/act` | 90 seconds |
+| Wall time per `/act` | 90 seconds (the runner stops at 82) |
 
 Counting rules:
 

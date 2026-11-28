@@ -9,11 +9,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import re
 import time
 import traceback
 import urllib.parse
 from dataclasses import dataclass, field
+
+from extract import parse
 
 ALLOWED_MODEL = "deepseek/deepseek-v4.1-flash"
 MAX_CALLS = 12
@@ -24,14 +25,16 @@ ACT_TIMEOUT_SECONDS = 82
 RECALL_BUDGET = 1_200
 
 APP_ORDER = ("slack", "calendar", "email", "docs", "tasks", "reminders", "contacts")
-APP_PATTERNS = {
-    "slack": r"\bslack\b|\bchannel\b|\bslack dm\b",
-    "calendar": r"\bcalendar\b|\bmeeting\b|\bevent\b|\binvite\b|\brsvp\b|\bappointment\b",
-    "email": r"\bemail\b|\be-mail\b|\binbox\b|\bmail thread\b",
-    "docs": r"\bdoc(?:ument)?s?\b|\bwrite[- ]?up\b",
-    "tasks": r"\bticket\b|\btask\b|\bissue\b|\bproject\b",
-    "reminders": r"\bremind(?:er|ers| me)?\b",
-}
+PICK_SYSTEM = """Choose the apps an assistant needs for the user's job.
+Apps: slack (chat messages, DMs, channels), calendar (events, meetings, free time),
+email, docs (documents), tasks (tickets), reminders (the user's own reminders),
+contacts (people).
+Include every app needed to look things up or to act. Telling someone something needs slack
+or email. Anything with a time or a meeting needs calendar. Include a fallback app if the
+job may have to wait (reminders, slack).
+write is true if the job may change or send anything, false if it only asks.
+Reply with JSON only: {"apps":["slack"],"write":true}"""
+
 WRITE_PREREQUISITES = {
     "slack_send_message": {"slack_search_messages", "slack_read_messages", "slack_read_thread"},
     "slack_schedule_message": {"slack_search_messages", "slack_read_messages", "slack_read_thread"},
@@ -73,73 +76,20 @@ def billable_text(request: dict) -> str:
     return " ".join(parts)
 
 
-def select_apps(request: str) -> list[str]:
-    text = request.casefold()
-    selected = [app for app in APP_ORDER if re.search(APP_PATTERNS.get(app, r"(?!)"), text)]
-    recipient_action = re.search(r"\b(send|email|reply|invite|schedule|message|dm)\b", text)
-    mentions_recipient = re.search(
-        r"\b(to|with|for|email|message|invite)\s+@[\w.-]+|"
-        r"\b(to|with|for|email|message|invite)\s+[A-Z][a-z]+", request)
-    if recipient_action and mentions_recipient and "contacts" not in selected:
-        selected.append("contacts")
-    return selected
+def parse_choice(reply: str) -> tuple[list[str], bool]:
+    """Apps and write permission from the model. Unusable: read every app, write nothing."""
+    found = parse(reply) or {}
+    chosen = found.get("apps")
+    apps = [app for app in APP_ORDER if isinstance(chosen, list) and app in chosen]
+    if not apps:
+        return list(APP_ORDER), False
+    if "contacts" not in apps:
+        apps.append("contacts")
+    return apps, found.get("write") is True
 
 
-def select_tools(request: str) -> list[str]:
-    """Select reads for relevant apps and only the write operation requested."""
-    text = request.casefold()
-    apps = [app for app in select_apps(request) if app != "contacts"]
-    names: list[str] = []
-    for app in apps:
-        if app == "slack":
-            names.extend(["slack_search_messages", "slack_read_messages", "slack_read_thread"])
-            if re.search(r"\bschedule\b", text):
-                names.append("slack_schedule_message")
-            elif re.search(r"\b(send|post|reply)\b", text):
-                names.append("slack_send_message")
-        elif app == "calendar":
-            names.extend(["calendar_list_events", "calendar_get_event"])
-            if re.search(r"\b(book|create|schedule|find a time|free slot)\b", text) or (
-                    re.search(r"\binvite\b", text) and not re.search(r"\bcancel\b", text)):
-                names.append("calendar_find_free_slots")
-            if re.search(r"\b(move|reschedule|update|change)\b", text):
-                names.append("calendar_update_event")
-            elif re.search(r"\b(cancel|cancellation)\b.*\b(for everyone|all attendees|entire event)\b", text):
-                names.append("calendar_cancel_event")
-            elif re.search(r"\b(decline|can't attend|cannot attend|can't make|not attending|rsvp)\b", text):
-                names.append("calendar_respond")
-            elif re.search(r"\b(cancel|withdraw)\b.*\b(invite|invitation|my rsvp)\b", text):
-                names.append("calendar_respond")
-            elif re.search(r"\b(cancel|cancellation)\b", text):
-                names.extend(["calendar_cancel_event", "calendar_respond"])
-            elif re.search(r"\b(accept|tentative)\b", text):
-                names.append("calendar_respond")
-            elif re.search(r"\b(book|create|schedule|invite)\b", text):
-                names.append("calendar_create_event")
-        elif app == "email":
-            names.extend(["email_search", "email_list", "email_read_thread"])
-            if re.search(r"\b(reply|respond)\b", text):
-                names.append("email_reply")
-            elif re.search(r"\b(send|compose|draft)\b|\bwrite\s+(?:an?\s+)?email\b", text) or re.search(
-                    r"\bemail\s+(?:to\s+)?(?:@[\w.-]+|[A-Z][a-z]+)", request):
-                names.append("email_send")
-        elif app == "docs":
-            names.extend(["docs_search", "docs_read"])
-            if re.search(r"\b(comment|annotate)\b", text):
-                names.append("docs_comment")
-        elif app == "tasks":
-            names.extend(["tasks_list", "tasks_get", "tasks_search"])
-            if re.search(r"\b(update|assign|mark|set|change|move|close|reopen)\b", text):
-                names.append("tasks_update")
-        elif app == "reminders":
-            names.append("reminders_list")
-            if re.search(r"\b(create|set|add|remind|reminder)\b", text):
-                names.append("reminders_create")
-            elif re.search(r"\b(complete|done|finish)\b", text):
-                names.append("reminders_complete")
-    if "contacts" in select_apps(request):
-        names.append("contacts_lookup")
-    return list(dict.fromkeys(names))
+def tools_for(names: list[str], write: bool) -> list[str]:
+    return [name for name in names if write or name not in WRITE_PREREQUISITES]
 
 
 def write_prerequisites(tool_name: str) -> set[str]:
@@ -194,7 +144,7 @@ def build_instruction(now, lines: list[str]) -> str:
         json.dumps(lines, ensure_ascii=False))
 
 
-def stop_reply(message: str, state: "RunState") -> str:
+def stop_reply(message: str, state: RunState) -> str:
     """What to tell the user when a job ends early."""
     if state.writes_confirmed:
         message += f" Completed before stopping: {', '.join(sorted(state.writes_confirmed))}."
@@ -260,27 +210,21 @@ async def run_action(request: str, world: dict, store, recall_mode: str) -> dict
     if not isinstance(tools_url, str):
         return {"reply": "Action could not start because the world tool endpoints are missing.",
                 "trace": ["Missing tools_url"]}
-    selected = select_tools(request)
-    if not selected:
-        return {"reply": "I could not determine which tools are relevant, so I made no changes.",
-                "trace": ["No tool family selected"]}
-
     started = time.monotonic()
     deadline = started + ACT_TIMEOUT_SECONDS
-    apps = [app for app in APP_ORDER if any(name.startswith(app + "_") for name in selected)]
-    state = RunState(set(selected), deadline, tools_url.rstrip("/"))
+    state = RunState(set(), deadline, tools_url.rstrip("/"))
     try:
         from recall import recall
         recalled = recall(store, request, [], recall_mode, RECALL_BUDGET)
         if time.monotonic() >= state.deadline:
-            raise asyncio.TimeoutError("memory recall exceeded action deadline")
+            raise TimeoutError("memory recall exceeded action deadline")
         # LiteLLM otherwise tries to refresh its pricing catalog at import time; the proxy
         # is the only runtime model endpoint, so use its packaged local catalog.
         os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "true"
         os.environ.setdefault("LITELLM_TELEMETRY", "false")
         from google.adk.agents import LlmAgent
         from google.adk.agents.run_config import RunConfig
-        from google.adk.models.lite_llm import LiteLLMClient, LiteLlm
+        from google.adk.models.lite_llm import LiteLlm, LiteLLMClient
         from google.adk.runners import Runner
         from google.adk.sessions import InMemorySessionService
         from google.adk.tools.base_tool import BaseTool
@@ -316,7 +260,8 @@ async def run_action(request: str, world: dict, store, recall_mode: str) -> dict
             def _get_declaration(self):
                 return types.FunctionDeclaration(
                     name=self.name, description=self.description,
-                    parameters=types.Schema.model_validate(self.function_schema.get("parameters", {})))
+                    parameters=types.Schema.model_validate(
+                        self.function_schema.get("parameters", {})))
 
             async def run_async(self, *, args: dict, tool_context):
                 if self.name not in state.allowed:
@@ -337,7 +282,8 @@ async def run_action(request: str, world: dict, store, recall_mode: str) -> dict
                                          timeout=min(15.0, state.remaining())),
                         timeout=state.remaining())
                 except Exception as exc:
-                    return {"error": f"Tool call failed ({type(exc).__name__}); outcome may be unknown."}
+                    return {"error": f"Tool call failed ({type(exc).__name__}); "
+                                     "outcome may be unknown."}
                 if isinstance(response, dict) and response.get("error"):
                     if is_write:
                         state.end_write(self.name, args, "rejected")
@@ -348,25 +294,40 @@ async def run_action(request: str, world: dict, store, recall_mode: str) -> dict
                     state.reads_succeeded.add(self.name)
                 return response.get("result") if isinstance(response, dict) else response
 
+        client = BudgetedClient()
+        connection = {"api_base": base_url, "api_key": api_key, "num_retries": 0}
+        choice = ""
+        try:
+            picked = await client.acompletion(
+                "openai/" + ALLOWED_MODEL,
+                [{"role": "system", "content": PICK_SYSTEM},
+                 {"role": "user", "content": request[:2000]}],
+                None, max_tokens=100, temperature=0, timeout=min(10, state.remaining()),
+                **connection)
+            choice = picked.choices[0].message.content or ""
+        except Exception:
+            traceback.print_exc()
+        apps, write = parse_choice(choice)
+
         query = urllib.parse.urlencode({"apps": ",".join(apps)})
         tool_response = await asyncio.wait_for(
             _http_json_async(f"{state.tools_url}?{query}", timeout=min(8.0, state.remaining())),
             timeout=state.remaining())
         by_name = {_tool_schema(item)["name"]: _tool_schema(item)
                    for item in tool_response.get("tools", [])}
-        schemas = [by_name[name] for name in selected if name in by_name]
-        if len(schemas) != len(selected):
-            raise RuntimeError("world tool discovery omitted a selected tool")
+        selected = tools_for(list(by_name), write)
+        if not selected:
+            raise RuntimeError("world tool discovery returned no usable tools")
+        state.allowed = set(selected)
+        schemas = [by_name[name] for name in selected]
         tools = [WorldTool(schema) for schema in schemas]
 
         prompt = build_instruction(
             store.now(), [str(item.get("text", ""))[:800] for item in recalled])
-        client = BudgetedClient()
-        model = LiteLlm(model="openai/" + ALLOWED_MODEL, api_base=base_url,
-                        api_key=api_key, timeout=min(25, state.remaining()), num_retries=0,
-                        llm_client=client)
-        agent = LlmAgent(name="memory_action", model=model, instruction=lambda _context: prompt, tools=tools,
-                         timeout=min(85, state.remaining()))
+        model = LiteLlm(model="openai/" + ALLOWED_MODEL, timeout=min(25, state.remaining()),
+                        llm_client=client, **connection)
+        agent = LlmAgent(name="memory_action", model=model, tools=tools,
+                         instruction=lambda _context: prompt, timeout=state.remaining())
         session_service = InMemorySessionService()
         session = await session_service.create_session(app_name="memory_action", user_id="one-act")
         runner = Runner(app_name="memory_action", agent=agent, session_service=session_service)
@@ -377,19 +338,22 @@ async def run_action(request: str, world: dict, store, recall_mode: str) -> dict
             nonlocal final_text
             async for event in runner.run_async(user_id="one-act", session_id=session.id,
                                                 new_message=user_message,
-                                                run_config=RunConfig(max_llm_calls=MAX_CALLS)):
+                                                run_config=RunConfig(
+                                                    max_llm_calls=MAX_CALLS - 1)):
                 if event.is_final_response() and event.content and event.content.parts:
                     final_text = "".join(part.text or "" for part in event.content.parts).strip()
 
         await asyncio.wait_for(consume(), timeout=state.remaining())
-        trace = [f"Selected tools: {', '.join(selected)}", f"Recall lines: {len(recalled)}",
+        trace = [f"Apps: {', '.join(apps)}; writing: {write}",
+                 f"Selected tools: {', '.join(selected)}", f"Recall lines: {len(recalled)}",
                  f"Model calls: {client.calls}"]
         if state.tools_called:
             trace.append("Tool calls: " + ", ".join(state.tools_called))
         if state.done or state.unknown:
-            trace.append("Confirmed writes: " + (", ".join(sorted(state.writes_confirmed)) or "none"))
+            confirmed = ", ".join(sorted(state.writes_confirmed))
+            trace.append("Confirmed writes: " + (confirmed or "none"))
         return {"reply": final_text or "I could not confirm a completed action.", "trace": trace}
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return {"reply": stop_reply("The action timed out.", state),
                 "trace": ["Action deadline exceeded"]}
     except Exception as exc:
