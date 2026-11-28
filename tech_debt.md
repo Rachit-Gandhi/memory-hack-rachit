@@ -17,6 +17,20 @@ blocked by the claim check, and one answer the model declined.
 
 In the `44a2c91` run, forgetting the job offer also deleted unrelated facts; fixed since.
 
+## Full run: questions and jobs (persona A, LLM judge, one run)
+
+Score **77.0**: questions 74.9 (16 correct, 3 wrong, 1 hallucinated), actions 80.2
+(6 correct, 1 partial, 1 wrong, none harmful). No gateway rejections.
+
+- Weekly-summary question: the answer was cut off at 1,000 output tokens.
+- Next-episode question: blocked by the claim check. A show-preference question: the
+  model said unknown. Trip to-dos question: graded hallucinated.
+- Gym job booked Friday evening over the flight, then mentioned the clash. The prompt
+  line telling it to check each date did not prevent this.
+- Update-for-Rohan job used all its calls reading and sent nothing.
+
+Job-only runs before it scored 70.0 (first merge) and 80.0 (new action rules), weighted.
+
 ## Deleting and forgetting (highest risk)
 
 - **Detection is the model's call.** An explicit `forget_request: false` on a real request
@@ -88,8 +102,8 @@ In the `44a2c91` run, forgetting the job offer also deleted unrelated facts; fix
 
 ## Actions (`/act`)
 
-- **Not run against the real model.** Checked with a scripted fake model through the real
-  gateway and mock world, also in the offline container. No dev job has been scored.
+- **Open-ended jobs can spend every call reading** and end without acting. Nothing tells
+  the agent how many calls remain.
 - **The app choice is one model call** on the job text alone. A missed app cannot be added
   later in the job; a wrong `write: true` leaves only read-before-write and the prompt.
 - **Writing jobs get every write tool of the chosen apps,** including cancel-for-everyone.
@@ -98,8 +112,8 @@ In the `44a2c91` run, forgetting the job offer also deleted unrelated facts; fix
   not be the target.
 - **Memory context is small and keyword-led** (1,200 tokens, searched with the job text).
   A standing instruction that shares no word with the job may be missing.
-- **Large tool results are not trimmed.** Twenty emails are about 1,900 tokens; a few such
-  results can pass 8,000 per call and end the job.
+- **Large tool results are trimmed** to stay under 8,000 per call: whole items leave the
+  oldest results first, so the agent may lose a detail or read it again.
 - **Recipient resolution, injected text and quiet hours** rest on the prompt; code does
   not check tool arguments.
 
@@ -108,5 +122,4 @@ In the `44a2c91` run, forgetting the job offer also deleted unrelated facts; fix
 - `derived_views` tables exist in the schema but nothing builds them.
 - The image builds with `docker compose` and the tests pass in it with no network;
   `docker compose up` with the evaluation's own settings has not been run.
-- `MEMORY.md` is not written and `prompt_history/` is not exported; both are required to
-  submit.
+- `prompt_history/` is not exported; it is required to submit.
