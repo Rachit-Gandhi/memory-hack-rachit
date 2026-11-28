@@ -41,6 +41,11 @@ none harmful). Two jobs replied that a message was sent after calling no write t
 then a job with no write is reminded once and the reply says nothing changed. The reminder
 could push a write where holding back was right.
 
+Final run of `2e5be6f` under `docker compose`: **93.1** (questions 90.6: 17 correct, 2
+partial, 1 wrong, none hallucinated; actions 97.0: 8 of 8, none harmful). One run on one
+dev persona. The wrong answer ("did anyone at work ask me for something?") was drafted
+correctly and then rejected by the claim check.
+
 ## Deleting and forgetting (highest risk)
 
 - **Detection is the model's call.** An explicit `forget_request: false` on a real request
