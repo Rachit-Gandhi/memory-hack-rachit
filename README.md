@@ -11,7 +11,7 @@ Create `.env` from the example and set the runtime API key, then build and start
 ```bash
 cp .env.example .env
 # Edit .env and set OPENAI_API_KEY to your runtime key.
-docker compose up --build
+docker compose -f docker-compose.yml -f compose.extra.yml up --build
 ```
 
 The API listens on `http://localhost:8000`; check it with `curl http://localhost:8000/health`.
@@ -23,11 +23,26 @@ python3 -m harness.run --system http://localhost:8000 --data data/dev/persona_a 
   --world auto --judge offline --out runs/local
 ```
 
-The runtime uses Python's standard library, SQLite/FTS5, and the pinned `google-adk==2.15.1` and
-`litellm==1.111.0` packages for the bounded action loop. Ingestion and answering use the
-OpenAI-compatible Chat Completions API at `OPENAI_BASE_URL`; action calls use the same endpoint
-through LiteLLM. The only runtime model is `deepseek/deepseek-v4.1-flash`. Retrieval is local;
-this submission does not download or use an embedding or reranking model.
+`compose.extra.yml` only passes `RECALL_MODE` (`layered`, the default, or `matches`).
+Run the unit tests with `OPENAI_BASE_URL=http://127.0.0.1:9 python3 -m unittest discover -s tests`.
+
+### Libraries, APIs and models
+
+| Used for | What |
+|---|---|
+| Runtime (`python:3.12-slim`) | Python standard library, SQLite with FTS5 |
+| Action loop | `google-adk==2.15.1`, `litellm==1.111.0`, and `httpx` (installed with them) |
+| Model API | OpenAI-compatible Chat Completions at `OPENAI_BASE_URL` with `OPENAI_API_KEY` |
+| Tools during `/act` | The hackathon mock world's HTTP tool endpoints |
+| Runtime model | `deepseek/deepseek-v4.1-flash`, and no other |
+| Local evaluation only | The kit's gateway and harness, with OpenRouter and its judge model (`JUDGE_MODEL`, default `z-ai/glm-5.3`) |
+| Development only | `ruff` for linting, `uv` for scratch environments |
+| Coding assistants | Claude Code (`claude-sonnet-5-5`), Codex with GPT Luna (high reasoning effort) |
+
+Retrieval is local; no embedding or reranking model is downloaded or used, and no
+agent-memory product or library is used. The design write-up is in [MEMORY.md](MEMORY.md),
+known gaps are in [tech_debt.md](tech_debt.md), and coding sessions are in
+[prompt_history/](prompt_history/).
 
 Commands are given for **macOS** (Terminal) and **Windows** (PowerShell). Run them in order;
 each step ends with a check so you know it worked.

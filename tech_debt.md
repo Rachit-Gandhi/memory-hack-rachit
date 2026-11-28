@@ -137,6 +137,6 @@ could push a write where holding back was right.
 ## Unused or unverified
 
 - `derived_views` tables exist in the schema but nothing builds them.
-- The image builds with `docker compose` and the tests pass in it with no network;
-  `docker compose up` with the evaluation's own settings has not been run.
-- `prompt_history/` is not exported; it is required to submit.
+- The full run under `docker compose` used the kit's gateway and mock world on this
+  machine; the organisers' environment has not been exercised.
+- Session exports in `prompt_history/` are scrubbed by pattern matching, not read through.
