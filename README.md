@@ -4,6 +4,31 @@ Build the long-term memory of a personal assistant. **What** you are building is
 [PROBLEM.md](PROBLEM.md); the exact API is in [SPEC.md](SPEC.md); the rules and scoring are in
 [RULES.md](RULES.md). This page gets your laptop ready, step by step.
 
+## Run this submission
+
+Create `.env` from the example and set the runtime API key, then build and start the service:
+
+```bash
+cp .env.example .env
+# Edit .env and set OPENAI_API_KEY to your runtime key.
+docker compose up --build
+```
+
+The API listens on `http://localhost:8000`; check it with `curl http://localhost:8000/health`.
+Stop the service with `docker compose down`. To run the local evaluation harness without an LLM
+judge, use this in another terminal:
+
+```bash
+python3 -m harness.run --system http://localhost:8000 --data data/dev/persona_a \
+  --world auto --judge offline --out runs/local
+```
+
+The runtime uses Python's standard library, SQLite/FTS5, and the pinned `google-adk==2.15.1` and
+`litellm==1.111.0` packages for the bounded action loop. Ingestion and answering use the
+OpenAI-compatible Chat Completions API at `OPENAI_BASE_URL`; action calls use the same endpoint
+through LiteLLM. The only runtime model is `deepseek/deepseek-v4.1-flash`. Retrieval is local;
+this submission does not download or use an embedding or reranking model.
+
 Commands are given for **macOS** (Terminal) and **Windows** (PowerShell). Run them in order;
 each step ends with a check so you know it worked.
 
